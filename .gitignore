@@ -1,0 +1,15 @@
+# Dumps, extracted firmware and build output
+/backup/
+/memory/
+/work/
+/edl_config.json
+# Third-party tools and environments
+/tools/.venv/
+/tools/__pycache__/
+/tools/bin/
+/tools/edl/
+/tools/Loaders/
+/tools/mkbootimg/
+/tools/prefix/
+/tools/src/
+/tools/vmlinux-to-elf/
