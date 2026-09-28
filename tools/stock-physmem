@@ -1,0 +1,10 @@
+#!/bin/sh
+# Boot the patched stock kernel and load physmem
+for i in $(seq 1 40); do adb devices 2>/dev/null | grep -q 'device$' && break; sleep 5; done
+adb reboot bootloader
+for i in $(seq 1 20); do fastboot devices | grep -q fastboot && break; sleep 2; done
+timeout 120 fastboot boot work/stockmod/boot/boot-physmem.img 2>&1 | tail -1
+for i in $(seq 1 40); do adb devices 2>/dev/null | grep -q 'device$' && break; sleep 5; done
+sleep 25
+adb push -q work/stockmod/physmem-stock.ko work/stockmod/pm work/mainline/ranges.txt work/mainline/regdump-stock.sh work/mainline/tlmm-stock.sh /data/local/tmp/
+adb shell 'su -c "cd /data/local/tmp; chmod 755 pm; insmod physmem-stock.ko; dmesg | grep physmem"'
