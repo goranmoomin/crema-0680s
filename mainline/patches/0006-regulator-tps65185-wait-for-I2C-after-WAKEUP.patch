@@ -1,0 +1,22 @@
+From: crema-0680s bring-up
+Subject: [PATCH] regulator: tps65185: wait for I2C to come up after WAKEUP
+
+Probe raises WAKEUP and talks to the chip right away, but the chip only
+accepts I2C 1.8 ms after WAKEUP rises (datasheet figure 2). On the
+Crema S WAKEUP is low at boot, so the first register write fails. Wait
+4 ms, as the stock Onyx driver does.
+---
+diff --git a/drivers/regulator/tps65185.c b/drivers/regulator/tps65185.c
+--- a/drivers/regulator/tps65185.c
++++ b/drivers/regulator/tps65185.c
+@@ -372,6 +372,10 @@ static int tps65185_probe(struct i2c_client *client)
+ 		return dev_err_probe(&client->dev, ret,
+ 				     "failed to get vin regulator\n");
+ 
++	/* I2C is ready 1.8 ms after WAKEUP rises */
++	if (data->wakeup_gpio)
++		usleep_range(4000, 5000);
++
+ 	data->dev = &client->dev;
+ 	i2c_set_clientdata(client, data);
+ 

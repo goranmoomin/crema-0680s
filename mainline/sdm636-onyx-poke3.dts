@@ -52,6 +52,25 @@
 		constant-charge-current-max-microamp = <750000>;
 	};
 
+	/*
+	 * Userspace switches for the TPS65185 outputs (write 1 or 0 to
+	 * state), used by epdtest until a display driver owns them
+	 */
+	epd-v3p3-output {
+		compatible = "regulator-output";
+		vout-supply = <&epd_v3p3>;
+	};
+
+	epd-vposneg-output {
+		compatible = "regulator-output";
+		vout-supply = <&epd_vposneg>;
+	};
+
+	epd-vcom-output {
+		compatible = "regulator-output";
+		vout-supply = <&epd_vcom>;
+	};
+
 	gpio-hall-sensor {
 		compatible = "gpio-keys";
 
@@ -100,6 +119,20 @@
 		enable-active-high;
 
 		/* Keep everything on the EPD path powered during bring-up */
+		regulator-always-on;
+		regulator-boot-on;
+	};
+
+	/* TC358762 and TPS65185 VDDIO */
+	vddio_3v3: vddio-3v3-regulator {
+		compatible = "regulator-fixed";
+		regulator-name = "vddio_3v3";
+		regulator-min-microvolt = <3300000>;
+		regulator-max-microvolt = <3300000>;
+		gpio = <&tlmm 35 GPIO_ACTIVE_HIGH>;
+		enable-active-high;
+		vin-supply = <&onyx_vsys>;
+
 		regulator-always-on;
 		regulator-boot-on;
 	};
@@ -192,6 +225,51 @@
 	};
 };
 
+/* TC358762 bridge at 0x0b, TPS65185 EPD PMIC at 0x68 */
+&blsp_i2c8 {
+	status = "okay";
+
+	/* Register access only; the DSI side is driven by panel-onyx-epd */
+	epd_bridge: bridge@b {
+		compatible = "onyx,tc358762-i2c";
+		reg = <0x0b>;
+	};
+
+	/*
+	 * The driver powers up with the ACTIVE bit, as stock does; PWRUP
+	 * (GPIO 93) stays low. Stock's device tree has no nINT line.
+	 */
+	pmic@68 {
+		compatible = "ti,tps65185";
+		reg = <0x68>;
+		vin-supply = <&vddio_3v3>;
+		pwr-good-gpios = <&tlmm 52 GPIO_ACTIVE_HIGH>;
+		vcom-ctrl-gpios = <&tlmm 106 GPIO_ACTIVE_HIGH>;
+		wakeup-gpios = <&tlmm 113 GPIO_ACTIVE_HIGH>;
+
+		regulators {
+			epd_v3p3: v3p3 {
+				regulator-name = "epd_v3p3";
+			};
+
+			/* -2.23 V from the chip's EEPROM, left alone */
+			epd_vcom: vcom {
+				regulator-name = "epd_vcom";
+			};
+
+			epd_vposneg: vposneg {
+				regulator-name = "epd_vposneg";
+				regulator-min-microvolt = <15000000>;
+				regulator-max-microvolt = <15000000>;
+			};
+		};
+	};
+};
+
+&mdss {
+	status = "okay";
+};
+
 /*
  * WCN3990 Bluetooth; supplies and clock as stock's bt_wcn3990 node (it has
  * no VDDIO rail). Power cycles only work once ath10k has brought up the
@@ -210,6 +288,55 @@
 		/* No factory address; stock's HAL generated 22:22:5A:C2:42:65 */
 		local-bd-address = [65 42 c2 5a 22 22];
 	};
+};
+
+&mdss_dsi0 {
+	vdd-supply = <&vreg_l1b_0p925>;
+	vdda-supply = <&vreg_l6a_1p3>;
+
+	/*
+	 * The TC358762 has no TE output. GPIO 53 is wired to the TE input
+	 * GPIO 59, and the frame producer raises it after each kickoff.
+	 */
+	pinctrl-0 = <&mdss_te_default>;
+	pinctrl-names = "default";
+
+	status = "okay";
+
+	panel@0 {
+		compatible = "onyx,poke3-epd";
+		reg = <0>;
+
+		onyx,bridge = <&epd_bridge>;
+		vdd1v8-supply = <&vreg_l11a_1p8>;
+		vddio-supply = <&vddio_3v3>;
+		reset-gpios = <&tlmm 42 GPIO_ACTIVE_LOW>;
+		vdd1v2-gpios = <&tlmm 45 GPIO_ACTIVE_HIGH>;
+		osc-gpios = <&tlmm 55 GPIO_ACTIVE_HIGH>;
+		/* Output enable (GPIO 43) and GPIO 53 are toggled per frame by epdtest for now */
+
+		port {
+			panel_in: endpoint {
+				remote-endpoint = <&mdss_dsi0_out>;
+			};
+		};
+	};
+};
+
+&mdss_dsi0_out {
+	data-lanes = <0 1>;
+	remote-endpoint = <&panel_in>;
+};
+
+&mdss_dsi0_phy {
+	vcca-supply = <&vreg_l1b_0p925>;
+
+
+	status = "okay";
+};
+
+&mmss_smmu {
+	status = "okay";
 };
 
 /* APSS watchdog, as stock's qcom,msm-watchdog; petted from the initramfs */
@@ -565,6 +692,13 @@
 
 &tlmm {
 	gpio-reserved-ranges = <8 4>;
+
+	mdss_te_default: mdss-te-default-state {
+		pins = "gpio59";
+		function = "mdp_vsync";
+		drive-strength = <2>;
+		bias-pull-down;
+	};
 
 	gpio_hall_sensor_default: gpio-hall-sensor-default-state {
 		pins = "gpio105";

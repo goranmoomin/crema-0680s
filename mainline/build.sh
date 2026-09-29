@@ -8,6 +8,16 @@ O=$R/work/mainline
 mkdir -p "$O"
 
 cp "$R/mainline/sdm636-onyx-poke3.dts" "$K/arch/arm64/boot/dts/qcom/"
+cp "$R/mainline/drivers/panel-onyx-epd.c" "$K/drivers/gpu/drm/panel/"
+grep -q PANEL_ONYX_EPD "$K/drivers/gpu/drm/panel/Kconfig" || cat >> "$K/drivers/gpu/drm/panel/Kconfig" <<'KC'
+
+config DRM_PANEL_ONYX_EPD
+	tristate "Onyx Boox Poke 3 EPD bring-up panel"
+	depends on OF && DRM_MIPI_DSI && I2C
+	help
+	  Bring-up driver for the TC358762-based e-ink path of the Onyx Boox Poke 3.
+KC
+grep -q panel-onyx-epd "$K/drivers/gpu/drm/panel/Makefile" || echo 'obj-$(CONFIG_DRM_PANEL_ONYX_EPD) += panel-onyx-epd.o' >> "$K/drivers/gpu/drm/panel/Makefile"
 cd "$K"
 # Start every patched file from HEAD, so stacked patches apply in order
 for p in "$R"/mainline/patches/*.patch; do
@@ -56,12 +66,20 @@ cp "$R/work/firmware/modem/image/bdwlan.bin" "$T/lib/firmware/ath10k/WCN3990/hw1
 mkdir -p "$T/lib/firmware/qca"
 cp "$R"/work/firmware/bt/image/crbtfw*.tlv "$R"/work/firmware/bt/image/crnv*.bin "$T/lib/firmware/qca/"
 cp "$R/mainline/initramfs/init" "$T/init"
-cp "$R/mainline/initramfs/wifi-up" "$R/mainline/initramfs/udhcpc-script" "$T/bin/"
+cp "$R/mainline/initramfs/tcdump" "$R/mainline/initramfs/wifi-up" "$R/mainline/initramfs/udhcpc-script" "$T/bin/"
 chmod 755 "$T/bin/wifi-up" "$T/bin/udhcpc-script"
 for t in diagsink rpmsgdrain; do
 	gcc -O2 -Wall -static -o "$T/bin/$t" "$R/mainline/tools/$t.c"
 done
 cp /lib/firmware/regulatory.db /lib/firmware/regulatory.db.p7s "$T/lib/firmware/"
+gcc -O2 -Wall -o "$O/epdtest" "$R/mainline/tools/epdtest.c" $(pkg-config --cflags --libs libdrm)
+cp "$O/epdtest" "$T/bin/"
+for l in $(ldd "$O/epdtest" | grep -oE '/[^ ]+'); do
+	mkdir -p "$T$(dirname $l)"
+	cp -L "$l" "$T$l"
+done
+mkdir -p "$T/lut"
+cp "$O"/luts/*.lut "$T/lut/"
 chmod 755 "$T/init"
 (cd "$T" && find . | cpio -o -H newc --quiet | gzip -9) > "$O/initramfs.cpio.gz"
 rm -rf "$T"

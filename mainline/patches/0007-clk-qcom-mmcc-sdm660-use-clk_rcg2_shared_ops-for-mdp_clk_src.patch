@@ -1,0 +1,33 @@
+From: crema-0680s bring-up
+Subject: [PATCH] clk: qcom: mmcc-sdm660: use clk_rcg2_shared_ops for mdp_clk_src
+
+The DPU driver sets the MDP core clock rate at probe, before the clock
+is enabled. With clk_rcg2_ops the new configuration is latched while
+the new parent (MMPLL5 for the maximum rate) is off, and the RCG
+update times out:
+
+  mdp_clk_src: rcg didn't update its configuration.
+  WARNING: drivers/clk/qcom/clk-rcg2.c:136 at update_config+0xe4/0x100
+  ...
+  dev_pm_opp_set_rate+0x11c/0x2d0
+  dpu_kms_init+0x80/0x170
+
+The mdp_clk_src clock should be parked to XO rather than turned off,
+as on the other MMCC and DISPCC drivers (see commit 8fd492e77ff7
+("clk: qcom: mmcc-msm8974: use clk_rcg2_shared_ops for mdp_clk_src
+clock")). The shared ops also cache a rate set while the clock is off.
+
+---
+diff --git a/drivers/clk/qcom/mmcc-sdm660.c b/drivers/clk/qcom/mmcc-sdm660.c
+index 200f986de..aeae08a81 100644
+--- a/drivers/clk/qcom/mmcc-sdm660.c
++++ b/drivers/clk/qcom/mmcc-sdm660.c
+@@ -970,7 +970,7 @@ static struct clk_rcg2 mdp_clk_src = {
+ 		.name = "mdp_clk_src",
+ 		.parent_data = mmcc_xo_mmpll0_mmpll5_mmpll7_gpll0_gpll0_div,
+ 		.num_parents = ARRAY_SIZE(mmcc_xo_mmpll0_mmpll5_mmpll7_gpll0_gpll0_div),
+-		.ops = &clk_rcg2_ops,
++		.ops = &clk_rcg2_shared_ops,
+ 	},
+ };
+ 
