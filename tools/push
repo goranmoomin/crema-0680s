@@ -1,0 +1,4 @@
+#!/bin/sh
+# Send a file to the mainline initramfs over the USB network.
+# usage: push <local> <remote>
+(POKESH_WAIT=8 tools/pokesh "nc -l -p 5555 > $2; chmod +x $2" &) ; sleep 1.5; nc -w 2 172.16.42.1 5555 < $1; sleep 2

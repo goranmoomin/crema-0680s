@@ -1,0 +1,20 @@
+From: crema-0680s bring-up
+Subject: [PATCH] clk: qcom: gcc-sdm660: keep usb_30_gdsc in retention
+
+Powering the USB GDSC off in suspend loses the QSCRATCH setup done at
+probe, and the gadget never comes back. Same as msm8996/msm8998 and
+sdm660-mainline PR #228.
+---
+diff --git a/drivers/clk/qcom/gcc-sdm660.c b/drivers/clk/qcom/gcc-sdm660.c
+index 20253a06a..db9bd5fed 100644
+--- a/drivers/clk/qcom/gcc-sdm660.c
++++ b/drivers/clk/qcom/gcc-sdm660.c
+@@ -2302,7 +2302,7 @@ static struct gdsc usb_30_gdsc = {
+ 	.pd = {
+ 		.name = "usb_30_gdsc",
+ 	},
+-	.pwrsts = PWRSTS_OFF_ON,
++	.pwrsts = PWRSTS_RET_ON,
+ 	.flags = VOTABLE,
+ };
+ 

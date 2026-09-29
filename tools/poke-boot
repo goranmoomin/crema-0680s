@@ -1,0 +1,17 @@
+#!/bin/sh
+# Boot an image on the Poke3 with fastboot boot, from either stock Android or our mainline initramfs.
+# usage: poke-boot [image]   (default: work/mainline/boot-mainline.img)
+tools=$(cd "$(dirname "$0")" && pwd)
+img=${1:-$tools/../work/mainline/boot-mainline.img}
+if ls /dev/cu.usbmodemCREMA* >/dev/null 2>&1; then
+	POKESH_WAIT=2 "$tools/pokesh" 'reboot -f' >/dev/null 2>&1
+fi
+if ! fastboot devices | grep -q fastboot; then
+	for i in $(seq 1 40); do adb devices | grep -q 'device$' && break; sleep 5; done
+	adb reboot bootloader
+	for i in $(seq 1 20); do fastboot devices | grep -q fastboot && break; sleep 2; done
+fi
+timeout 120 fastboot boot "$img" 2>&1 | tail -1
+for i in $(seq 1 30); do ls /dev/cu.usbmodemCREMA* >/dev/null 2>&1 && break; sleep 3; done
+sleep 3
+ls /dev/cu.usbmodemCREMA*

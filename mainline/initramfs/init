@@ -1,0 +1,88 @@
+#!/bin/busybox sh
+# Minimal bring-up init: USB gadget with an ACM shell and NCM networking.
+
+/bin/busybox --install -s /bin
+mkdir -p /proc /sys /dev /tmp /sys/kernel/config
+mount -t proc proc /proc
+mount -t sysfs sysfs /sys
+mount -t devtmpfs devtmpfs /dev
+mount -t configfs configfs /sys/kernel/config
+mount -t tmpfs tmpfs /tmp
+mkdir -p /dev/pts && mount -t devpts devpts /dev/pts
+mkdir -p /sys/fs/pstore && mount -t pstore pstore /sys/fs/pstore
+
+log() {
+	echo "crema-init: $*" > /dev/kmsg
+}
+
+log "started"
+
+# Pet the APSS watchdog; if the kernel hangs the reader resets
+[ -e /dev/watchdog ] && watchdog -t 5 -T 30 /dev/watchdog && log "watchdog armed"
+
+# Power supplies and the button LED (WLAN is brought up by wifi-up)
+for m in qcom-spmi-rradc qcom_smbx pmi8998_fg leds-qcom-lpg; do
+	modprobe $m || log "modprobe $m failed"
+done
+
+for i in $(seq 1 30); do
+	udc=$(ls /sys/class/udc 2>/dev/null | head -n1)
+	[ -n "$udc" ] && break
+	sleep 1
+done
+log "udc: ${udc:-none}"
+
+g=/sys/kernel/config/usb_gadget/g1
+mkdir -p $g
+echo 0x18d1 > $g/idVendor
+echo 0xd001 > $g/idProduct
+# Composite device with IAD, so macOS binds ACM and NCM
+echo 0xef > $g/bDeviceClass
+echo 0x02 > $g/bDeviceSubClass
+echo 0x01 > $g/bDeviceProtocol
+mkdir -p $g/strings/0x409
+echo "Onyx" > $g/strings/0x409/manufacturer
+echo "Poke3 mainline" > $g/strings/0x409/product
+echo "CREMAA21W00099" > $g/strings/0x409/serialnumber
+mkdir -p $g/functions/acm.usb0 $g/functions/ncm.usb0
+mkdir -p $g/configs/c.1/strings/0x409
+echo "acm+ncm" > $g/configs/c.1/strings/0x409/configuration
+ln -s $g/functions/acm.usb0 $g/configs/c.1/
+ln -s $g/functions/ncm.usb0 $g/configs/c.1/
+echo "$udc" > $g/UDC
+log "gadget bound"
+
+ifconfig usb0 172.16.42.1 netmask 255.255.255.0 up
+echo "start 172.16.42.2" > /tmp/udhcpd.conf
+echo "end 172.16.42.2" >> /tmp/udhcpd.conf
+echo "interface usb0" >> /tmp/udhcpd.conf
+echo "option subnet 255.255.255.0" >> /tmp/udhcpd.conf
+touch /tmp/udhcpd.leases
+echo "lease_file /tmp/udhcpd.leases" >> /tmp/udhcpd.conf
+udhcpd /tmp/udhcpd.conf
+telnetd -l /bin/sh
+log "network up"
+
+# Without a host connection there is no way in, so reboot to stock after 5
+# minutes without one (touch /tmp/no-usb-reboot to disable, e.g. for tests
+# that suspend USB)
+(
+	n=0
+	while [ $n -lt 300 ]; do
+		sleep 10
+		if [ "$(cat /sys/class/udc/$udc/state 2>/dev/null)" = configured ]; then
+			n=0
+		else
+			n=$((n + 10))
+		fi
+	done
+	[ -e /tmp/no-usb-reboot ] && exit
+	log "no USB host for 5 minutes, rebooting"
+	sync
+	reboot -f
+) &
+
+while true; do
+	[ -e /dev/ttyGS0 ] && setsid sh -c 'exec sh </dev/ttyGS0 >/dev/ttyGS0 2>&1'
+	sleep 1
+done
