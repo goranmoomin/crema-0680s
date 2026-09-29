@@ -33,6 +33,7 @@
 
 	aliases {
 		serial0 = &blsp1_uart2;
+		serial1 = &blsp2_uart1; /* Bluetooth */
 	};
 
 	/*
@@ -191,6 +192,26 @@
 	};
 };
 
+/*
+ * WCN3990 Bluetooth; supplies and clock as stock's bt_wcn3990 node (it has
+ * no VDDIO rail). Power cycles only work once ath10k has brought up the
+ * WLAN firmware (as stock's icnss does at boot), see notes/connectivity.md.
+ */
+&blsp2_uart1 {
+	status = "okay";
+
+	bluetooth {
+		compatible = "qcom,wcn3990-bt";
+		clocks = <&rpmcc RPM_SMD_RF_CLK1_PIN>;
+		vddxo-supply = <&vreg_l9a_1p8>;
+		vddrf-supply = <&vreg_l6a_1p3>;
+		vddch0-supply = <&vreg_l19a_3p3>;
+		max-speed = <3200000>;
+		/* No factory address; stock's HAL generated 22:22:5A:C2:42:65 */
+		local-bd-address = [65 42 c2 5a 22 22];
+	};
+};
+
 /* APSS watchdog, as stock's qcom,msm-watchdog; petted from the initramfs */
 &{/soc@0} {
 	watchdog@17817000 {
@@ -241,6 +262,13 @@
 };
 
 &pon_pwrkey {
+	status = "okay";
+};
+
+/* Runs the WLAN firmware (wlanmdsp.mbn, fetched over tqftp) for the WCN3990 */
+&remoteproc_mss {
+	firmware-name = "qcom/sdm636/onyx/crema/mba.mbn", "qcom/sdm636/onyx/crema/modem.mdt";
+
 	status = "okay";
 };
 
@@ -510,6 +538,16 @@
 			regulator-allow-set-load;
 		};
 	};
+};
+
+/* Supplies as stock's icnss node; the MAC address is in onyxconfig/mac_address */
+&wifi {
+	vdd-0.8-cx-mx-supply = <&vreg_l5a_0p848>;
+	vdd-1.8-xo-supply = <&vreg_l9a_1p8>;
+	vdd-1.3-rfa-supply = <&vreg_l6a_1p3>;
+	vdd-3.3-ch0-supply = <&vreg_l19a_3p3>;
+
+	status = "okay";
 };
 
 &sdhc_1 {

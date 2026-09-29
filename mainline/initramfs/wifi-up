@@ -1,0 +1,66 @@
+#!/bin/sh
+# Bring up WLAN on the WCN3990: modem (runs the WLAN firmware), rmtfs,
+# tqftpserv, ath10k, wpa_supplicant and DHCP.
+# usage: wifi-up <ssid> <psk>
+
+set -x
+mkdir -p /etc /var/run
+
+# The partition label scan is noisy
+set +x
+# rmtfs finds modemst1/modemst2/fsg/fsc by partition label
+mkdir -p /dev/disk/by-partlabel
+for u in /sys/class/block/*/uevent; do
+	n=$(sed -n 's/^PARTNAME=//p' $u)
+	d=$(sed -n 's/^DEVNAME=//p' $u)
+	[ -n "$n" ] && ln -sf /dev/$d /dev/disk/by-partlabel/$n
+done
+
+set -x
+modprobe qrtr
+modprobe qrtr-smd
+modprobe qcom_pd_mapper
+modprobe rmtfs_mem
+# Read-only: the modem's EFS writes stay in memory
+mkdir -p /var/lib/tqftpserv
+rmtfs -r -P -v > /tmp/rmtfs.log 2>&1 &
+tqftpserv > /tmp/tqftpserv.log 2>&1 &
+sleep 1
+# Without host diag servers the modem's diag task starves once WLAN traffic
+# starts, and the modem crashes (dog_hb.c "Task starvation: diag")
+diagsink > /tmp/diagsink.log 2>&1 &
+modprobe qcom_q6v5_mss
+# The MSS remoteproc does not boot by itself
+for i in $(seq 1 10); do
+	r=$(grep -l 4080000 /sys/class/remoteproc/*/name 2>/dev/null | head -1)
+	[ -n "$r" ] && break
+	sleep 1
+done
+r=$(dirname $r)
+[ "$(cat $r/state)" = running ] || echo start > $r/state
+cat $r/state
+
+modprobe ath10k_snoc
+for i in $(seq 1 30); do
+	[ -e /sys/class/net/wlan0 ] && break
+	sleep 1
+done
+
+# The MAC address is stored in onyxconfig, not in the chip
+ip link set wlan0 address 00:2a:62:fa:b1:03
+ip link set wlan0 up
+# Without WoWLAN, mac80211 stops the device in suspend and restores the
+# association on resume, which crashes this WLAN firmware. With WoWLAN the
+# firmware keeps running.
+iw phy phy0 wowlan enable disconnect magic-packet
+[ -n "$1" ] || exit 0
+mkdir -p /var/run/wpa_supplicant
+printf 'ctrl_interface=/var/run/wpa_supplicant\nnetwork={\n\tssid="%s"\n\tpsk="%s"\n}\n' "$1" "$2" > /tmp/wpa.conf
+wpa_supplicant -B -i wlan0 -c /tmp/wpa.conf -f /tmp/wpa.log
+for i in $(seq 1 30); do
+	wpa_cli -i wlan0 status | grep -q wpa_state=COMPLETED && break
+	sleep 1
+done
+wpa_cli -i wlan0 status
+udhcpc -i wlan0 -s /bin/udhcpc-script -q -n
+ip addr show wlan0

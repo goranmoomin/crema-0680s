@@ -1,0 +1,75 @@
+From: crema-0680s bring-up
+Subject: [PATCH] wifi: ath10k: down WCN3990 station vdevs after stopping them
+
+On disconnect ath10k sends VDEV_DOWN while the station vdev is still
+started and stops it later when the channel context is released. The
+WCN3990 firmware WLAN.HL.1.0.1.c2-00744 (SDM636) crashes about 100 ms
+later (err_qdi.c:459:EX:wlan_process, PC=b00c9b50) and takes the modem
+down with it. Stopping the vdev first avoids it.
+Send VDEV_DOWN after VDEV_STOP for station vdevs on WCN3990.
+---
+diff --git a/drivers/net/wireless/ath/ath10k/core.c b/drivers/net/wireless/ath/ath10k/core.c
+index 7c2939cbd..5bc6da8ad 100644
+--- a/drivers/net/wireless/ath/ath10k/core.c
++++ b/drivers/net/wireless/ath/ath10k/core.c
+@@ -743,6 +743,7 @@ static const struct ath10k_hw_params ath10k_hw_params_list[] = {
+ 		.tx_stats_over_pktlog = false,
+ 		.dynamic_sar_support = true,
+ 		.hw_restart_disconnect = true,
++		.sta_vdev_down_after_stop = true,
+ 		.use_fw_tx_credits = false,
+ 		.delay_unmap_buffer = true,
+ 		.mcast_frame_registration = false,
+diff --git a/drivers/net/wireless/ath/ath10k/hw.h b/drivers/net/wireless/ath/ath10k/hw.h
+index cd468b24b..78be1d482 100644
+--- a/drivers/net/wireless/ath/ath10k/hw.h
++++ b/drivers/net/wireless/ath/ath10k/hw.h
+@@ -638,6 +638,11 @@ struct ath10k_hw_params {
+ 
+ 	/* The hardware support multicast frame registrations */
+ 	bool mcast_frame_registration;
++
++	/* Firmware crashes on vdev down of a started station vdev: send it
++	 * after vdev stop instead.
++	 */
++	bool sta_vdev_down_after_stop;
+ };
+ 
+ struct htt_resp;
+diff --git a/drivers/net/wireless/ath/ath10k/mac.c b/drivers/net/wireless/ath/ath10k/mac.c
+index 0558041e3..091e46822 100644
+--- a/drivers/net/wireless/ath/ath10k/mac.c
++++ b/drivers/net/wireless/ath/ath10k/mac.c
+@@ -1496,6 +1496,14 @@ static int ath10k_vdev_stop(struct ath10k_vif *arvif)
+ 		return ret;
+ 	}
+ 
++	if (ar->hw_params.sta_vdev_down_after_stop &&
++	    arvif->vdev_type == WMI_VDEV_TYPE_STA) {
++		ret = ath10k_wmi_vdev_down(ar, arvif->vdev_id);
++		if (ret)
++			ath10k_warn(ar, "failed to down vdev %i: %d\n",
++				    arvif->vdev_id, ret);
++	}
++
+ 	WARN_ON(ar->num_started_vdevs == 0);
+ 
+ 	if (ar->num_started_vdevs != 0) {
+@@ -3200,10 +3208,13 @@ static void ath10k_bss_disassoc(struct ieee80211_hw *hw,
+ 	ath10k_dbg(ar, ATH10K_DBG_MAC, "mac vdev %i disassoc bssid %pM\n",
+ 		   arvif->vdev_id, arvif->bssid);
+ 
+-	ret = ath10k_wmi_vdev_down(ar, arvif->vdev_id);
+-	if (ret)
+-		ath10k_warn(ar, "failed to down vdev %i: %d\n",
+-			    arvif->vdev_id, ret);
++	/* Otherwise done in ath10k_vdev_stop() */
++	if (!ar->hw_params.sta_vdev_down_after_stop) {
++		ret = ath10k_wmi_vdev_down(ar, arvif->vdev_id);
++		if (ret)
++			ath10k_warn(ar, "failed to down vdev %i: %d\n",
++				    arvif->vdev_id, ret);
++	}
+ 
+ 	arvif->def_wep_key_idx = -1;
+ 

@@ -29,7 +29,7 @@ T=$(mktemp -d)
 mkdir -p "$T/bin"
 cp /bin/busybox "$T/bin/"
 # Extra dynamically linked tools, with their libraries
-for b in gpioset gpioget gpioinfo i2ctransfer i2cdump evtest; do
+for b in gpioset gpioget gpioinfo i2ctransfer i2cdump evtest rmtfs tqftpserv qrtr-lookup qrtr-cfg wpa_supplicant wpa_cli iw btmgmt; do
 	p=$(command -v $b)
 	cp "$p" "$T/bin/"
 	for l in $(ldd "$p" | grep -oE '/[^ ]+'); do
@@ -47,7 +47,21 @@ if [ "$1" != dtb ]; then
 	depmod -b "$O/modules" "$(make -s kernelrelease)"
 fi
 cp -a "$O/modules/lib" "$T/"
+# Firmware: modem (from the modem partition) and the ath10k host side
+F=$T/lib/firmware/qcom/sdm636/onyx/crema
+mkdir -p "$F" "$T/lib/firmware/ath10k/WCN3990/hw1.0"
+cp "$R"/work/firmware/modem/image/mba.mbn "$R"/work/firmware/modem/image/modem.* "$R"/work/firmware/modem/image/wlanmdsp.mbn "$F/"
+cp "$R/work/firmware/ath10k/firmware-5.bin" "$T/lib/firmware/ath10k/WCN3990/hw1.0/"
+cp "$R/work/firmware/modem/image/bdwlan.bin" "$T/lib/firmware/ath10k/WCN3990/hw1.0/board.bin"
+mkdir -p "$T/lib/firmware/qca"
+cp "$R"/work/firmware/bt/image/crbtfw*.tlv "$R"/work/firmware/bt/image/crnv*.bin "$T/lib/firmware/qca/"
 cp "$R/mainline/initramfs/init" "$T/init"
+cp "$R/mainline/initramfs/wifi-up" "$R/mainline/initramfs/udhcpc-script" "$T/bin/"
+chmod 755 "$T/bin/wifi-up" "$T/bin/udhcpc-script"
+for t in diagsink rpmsgdrain; do
+	gcc -O2 -Wall -static -o "$T/bin/$t" "$R/mainline/tools/$t.c"
+done
+cp /lib/firmware/regulatory.db /lib/firmware/regulatory.db.p7s "$T/lib/firmware/"
 chmod 755 "$T/init"
 (cd "$T" && find . | cpio -o -H newc --quiet | gzip -9) > "$O/initramfs.cpio.gz"
 rm -rf "$T"
