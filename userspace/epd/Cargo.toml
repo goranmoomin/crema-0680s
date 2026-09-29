@@ -1,0 +1,9 @@
+[package]
+name = "epd"
+version = "0.1.0"
+description = "E-ink display driver library for the Crema S (Onyx Poke3) on mainline Linux"
+edition.workspace = true
+license.workspace = true
+
+[dependencies]
+libc = "0.2"

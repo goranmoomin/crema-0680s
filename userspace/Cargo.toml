@@ -1,0 +1,11 @@
+[workspace]
+members = ["epd"]
+resolver = "2"
+
+[workspace.package]
+edition = "2021"
+license = "GPL-2.0-only"
+
+[profile.release]
+opt-level = 3
+codegen-units = 1
