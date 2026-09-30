@@ -1,5 +1,5 @@
 [workspace]
-members = ["epd"]
+members = ["epd", "hwdemo"]
 resolver = "2"
 
 [workspace.package]

@@ -80,6 +80,12 @@ for l in $(ldd "$O/epdtest" | grep -oE '/[^ ]+'); do
 done
 mkdir -p "$T/lut"
 cp "$O"/luts/*.lut "$T/lut/"
+# E-ink library and hardware demo (Rust, static), and the panel's waveform
+# file from the stock system image (not redistributable)
+(cd "$R/userspace" && CARGO_TARGET_DIR=$HOME/crema-target $HOME/.cargo/bin/cargo build -q --release --target aarch64-unknown-linux-musl)
+cp "$HOME/crema-target/aarch64-unknown-linux-musl/release/hwdemo" "$O/"
+cp "$O/hwdemo" "$T/bin/"
+cp "$R/work/fs/system/waveform/eink_waveform.wbf" "$T/lib/firmware/"
 chmod 755 "$T/init"
 (cd "$T" && find . | cpio -o -H newc --quiet | gzip -9) > "$O/initramfs.cpio.gz"
 rm -rf "$T"

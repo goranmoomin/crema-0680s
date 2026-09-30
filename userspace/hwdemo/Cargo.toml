@@ -1,0 +1,12 @@
+[package]
+name = "hwdemo"
+version = "0.1.0"
+description = "Crema S hardware demo: multi-touch sketching, on-device ray tracing, Game of Life and hardware status on the e-ink panel"
+edition.workspace = true
+license.workspace = true
+
+[dependencies]
+epd = { path = "../epd" }
+ab_glyph = "0.2"
+libc = "0.2"
+rustybuzz = "0.20"
