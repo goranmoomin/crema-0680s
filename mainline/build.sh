@@ -60,7 +60,7 @@ cp -a "$O/modules/lib" "$T/"
 # Firmware: modem (from the modem partition) and the ath10k host side
 F=$T/lib/firmware/qcom/sdm636/onyx/crema
 mkdir -p "$F" "$T/lib/firmware/ath10k/WCN3990/hw1.0"
-cp "$R"/work/firmware/modem/image/mba.mbn "$R"/work/firmware/modem/image/modem.* "$R"/work/firmware/modem/image/wlanmdsp.mbn "$F/"
+cp "$R"/work/firmware/modem/image/mba.mbn "$R"/work/firmware/modem/image/modem.* "$R"/work/firmware/modem/image/wlanmdsp.mbn "$R"/work/firmware/modem/image/adsp.* "$F/"
 cp "$R/work/firmware/ath10k/firmware-5.bin" "$T/lib/firmware/ath10k/WCN3990/hw1.0/"
 cp "$R/work/firmware/modem/image/bdwlan.bin" "$T/lib/firmware/ath10k/WCN3990/hw1.0/board.bin"
 mkdir -p "$T/lib/firmware/qca"

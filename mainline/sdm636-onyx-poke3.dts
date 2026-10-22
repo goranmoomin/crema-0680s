@@ -339,6 +339,11 @@
 	status = "okay";
 };
 
+/* The RPM only reaches XO shutdown and vdd-min once the ADSP runs and sleeps */
+&adsp_pil {
+	firmware-name = "qcom/sdm636/onyx/crema/adsp.mdt";
+};
+
 /* APSS watchdog, as stock's qcom,msm-watchdog; petted from the initramfs */
 &{/soc@0} {
 	watchdog@17817000 {
