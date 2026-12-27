@@ -58,9 +58,10 @@ pub(crate) struct Request {
     pub full: bool,
 }
 
-#[derive(Clone, Copy)]
 struct Pending {
     area: Area,
+    /// 4-bit levels, row-major over `area`.
+    levels: Vec<u8>,
     waveform: Waveform,
     full: bool,
     /// Already claimed what it could and waits for busy pixels.
@@ -75,8 +76,6 @@ struct Slot {
 }
 
 pub(crate) struct Engine {
-    /// Newest target level per pixel.
-    target: Vec<u8>,
     /// new << 4 | old per pixel.
     wb: Vec<u8>,
     slot: Vec<u8>,
@@ -93,7 +92,6 @@ impl Engine {
     /// `luts` are indexed by `Waveform`. The screen starts as all white.
     pub fn new(luts: Vec<Lut>) -> Engine {
         Engine {
-            target: vec![15; ROWS * COLS],
             wb: vec![0xff; ROWS * COLS],
             slot: vec![0; ROWS * COLS],
             slots: (0..256).map(|_| None).collect(),
@@ -104,14 +102,15 @@ impl Engine {
         }
     }
 
-    /// Take the new targets of a request and queue it.
+    /// Queue a request; its target levels stay attached until it claims pixels.
     pub fn apply(&mut self, req: Request) {
-        let a = req.area;
-        let w = a.c1 - a.c0;
-        for (r, src) in (a.r0..a.r1).zip(req.levels.chunks_exact(w)) {
-            self.target[r * COLS + a.c0..r * COLS + a.c1].copy_from_slice(src);
-        }
-        self.pending.push_back(Pending { area: a, waveform: req.waveform, full: req.full, tried: false });
+        self.pending.push_back(Pending {
+            area: req.area,
+            levels: req.levels,
+            waveform: req.waveform,
+            full: req.full,
+            tried: false,
+        });
     }
 
     /// Drop queued requests that have not started.
@@ -124,7 +123,7 @@ impl Engine {
     }
 
     fn running(&self) -> bool {
-        self.slots.iter().any(Option::is_some)
+        self.slots.iter().flatten().any(|s| s.area.is_some())
     }
 
     fn alloc(&mut self, waveform: Waveform) -> Option<u8> {
@@ -137,19 +136,25 @@ impl Engine {
         Some(s as u8)
     }
 
-    /// Claim pixels of `a` for slot `s`. Returns whether some busy pixel has
-    /// a different target.
-    fn claim(&mut self, a: Area, full: bool, s: u8) -> bool {
+    /// Claim pixels of `p` for slot `s`. Returns whether some busy pixel has
+    /// a different target and must be retried later.
+    fn claim(&mut self, p: &Pending, s: u8) -> bool {
+        let a = p.area;
+        let w = a.c1 - a.c0;
+        let is_init = p.waveform == Waveform::Init;
         let mut got: Option<Area> = None;
         let mut collided = false;
-        for r in a.r0..a.r1 {
+        for (ri, r) in (a.r0..a.r1).enumerate() {
             let px = r * COLS + a.c0..r * COLS + a.c1;
+            let row_levels = &p.levels[ri * w..(ri + 1) * w];
             let (mut c0, mut c1) = (usize::MAX, 0);
-            let pixels = self.target[px.clone()].iter().zip(&mut self.slot[px.clone()]).zip(&mut self.wb[px]);
-            for (c, ((&t, slot), wb)) in (a.c0..).zip(pixels) {
+            let pixels = row_levels.iter().zip(&mut self.slot[px.clone()]).zip(&mut self.wb[px]);
+            for (c, ((&lvl, slot), wb)) in (a.c0..).zip(pixels) {
+                // INIT physically clears the panel to white regardless of input pixels
+                let t = if is_init { 15 } else { lvl };
                 if *slot == 0 {
                     let cur = *wb & 15;
-                    if full || t != cur {
+                    if p.full || is_init || t != cur {
                         *wb = t << 4 | cur;
                         *slot = s;
                         c0 = c0.min(c);
@@ -176,35 +181,41 @@ impl Engine {
         let mut batch: Vec<(Waveform, u8)> = Vec::new();
         let mut i = 0;
         while i < self.pending.len() {
-            let p = self.pending[i];
-            if p.full {
-                if self.running() {
-                    break;
-                }
-                let Some(s) = self.alloc(p.waveform) else { break };
-                self.claim(p.area, true, s);
+            let waveform = self.pending[i].waveform;
+            let full = self.pending[i].full || waveform == Waveform::Init;
+            if self.luts[waveform as usize].is_empty() {
                 self.pending.remove(i);
                 continue;
             }
-            if p.tried && !released {
+            if full {
+                if self.running() {
+                    break;
+                }
+                let Some(s) = self.alloc(waveform) else { break };
+                let p = self.pending.remove(i).unwrap();
+                self.claim(&p, s);
+                continue;
+            }
+            if self.pending[i].tried && !released {
                 i += 1;
                 continue;
             }
-            let s = match batch.iter().find(|b| b.0 == p.waveform) {
+            let s = match batch.iter().find(|b| b.0 == waveform) {
                 Some(b) => b.1,
-                None => match self.alloc(p.waveform) {
+                None => match self.alloc(waveform) {
                     Some(s) => {
-                        batch.push((p.waveform, s));
+                        batch.push((waveform, s));
                         s
                     }
                     None => break,
                 },
             };
-            if self.claim(p.area, false, s) {
-                self.pending[i].tried = true;
+            let p = self.pending.remove(i).unwrap();
+            if self.claim(&p, s) {
+                let mut p = p;
+                p.tried = true;
+                self.pending.insert(i, p);
                 i += 1;
-            } else {
-                self.pending.remove(i);
             }
         }
         // Slots that found nothing to drive
@@ -397,5 +408,56 @@ mod tests {
         assert_ne!(e.slot[b.c0], 0);
         assert_ne!(e.slot[30 * COLS], 0);
         assert!(!e.has_pending());
+    }
+
+    #[test]
+    fn init_then_du_preserves_order_and_state() {
+        let mut e = engine(2);
+        let mut dirty = None;
+        let mut m = Mem(vec![0; LT * LINES]);
+        let t = vec![0; LT * LINES];
+        // Both queued in the same intake: INIT clears to white, then DU draws black
+        request(&mut e, A, 15, Waveform::Init, true);
+        request(&mut e, A, 0, Waveform::Du, false);
+        e.start();
+        // During INIT, the pixels target white (15), not black (0)
+        assert_eq!(e.wb[10 * COLS + 101] >> 4, 15);
+        assert!(e.has_pending());
+        while e.render(&mut m, &t, &mut dirty) {
+            e.start();
+        }
+        assert!(!e.has_pending());
+        assert_eq!(e.wb[10 * COLS + 101], 0x00);
+    }
+
+    #[test]
+    fn du_followed_by_gc16_keeps_gc16_for_gray() {
+        let mut luts = vec![vec![[0u8; 256]; 2]; 8];
+        // DU only drives black (0) and white (15), leaving gray (7) at code 0
+        for old in 0..16 {
+            luts[Waveform::Du as usize][0][old] = if old > 0 { 1 } else { 0 };
+            luts[Waveform::Du as usize][1][old] = if old > 0 { 1 } else { 0 };
+            luts[Waveform::Gc16 as usize][0][7 << 4 | old] = 1;
+            luts[Waveform::Gc16 as usize][1][7 << 4 | old] = 1;
+        }
+        let mut e = Engine::new(luts);
+        let mut dirty = None;
+        let mut m = Mem(vec![0; LT * LINES]);
+        let t = vec![0; LT * LINES];
+        request(&mut e, A, 0, Waveform::Du, false);
+        request(&mut e, A, 7, Waveform::Gc16, false);
+        e.start();
+        // DU claimed level 0; GC16 stays queued for level 7
+        assert_eq!(e.wb[10 * COLS + 101] >> 4, 0);
+        assert!(e.has_pending());
+        let mut saw_gc16_drive = false;
+        while e.render(&mut m, &t, &mut dirty) {
+            if e.wb[10 * COLS + 101] >> 4 == 7 && m.code(10, 101) == 1 {
+                saw_gc16_drive = true;
+            }
+            e.start();
+        }
+        assert!(saw_gc16_drive);
+        assert_eq!(e.wb[10 * COLS + 101], 0x77);
     }
 }

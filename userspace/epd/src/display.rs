@@ -35,10 +35,13 @@ impl Rect {
     /// Panel area of the part inside the screen. Portrait (x, y) is panel
     /// row WIDTH - 1 - x, column y.
     fn to_area(self) -> Option<Area> {
+        if self.w <= 0 || self.h <= 0 {
+            return None;
+        }
         let x0 = self.x.clamp(0, WIDTH as i32) as usize;
-        let x1 = (self.x + self.w).clamp(0, WIDTH as i32) as usize;
+        let x1 = self.x.saturating_add(self.w).clamp(0, WIDTH as i32) as usize;
         let y0 = self.y.clamp(0, HEIGHT as i32) as usize;
-        let y1 = (self.y + self.h).clamp(0, HEIGHT as i32) as usize;
+        let y1 = self.y.saturating_add(self.h).clamp(0, HEIGHT as i32) as usize;
         (x0 < x1 && y0 < y1).then_some(Area { r0: WIDTH - x1, r1: WIDTH - x0, c0: y0, c1: y1 })
     }
 }
@@ -59,11 +62,24 @@ struct Inbox {
     requests: Vec<Request>,
     /// Requests are queued or the panel is still changing.
     busy: bool,
-    /// `power_down` asked to power off without waiting, and the frame thread
-    /// acknowledged it.
-    power_down: bool,
-    powered_down: bool,
+    /// Generation counters for `power_down` requests and acknowledgements.
+    power_down_req: u64,
+    power_down_ack: u64,
     stop: bool,
+    /// Frame thread has exited (error, stop, or panic); callers must not block.
+    exited: bool,
+}
+
+struct ExitGuard<'a>(&'a Shared);
+
+impl Drop for ExitGuard<'_> {
+    fn drop(&mut self) {
+        let mut inbox = self.0.lock();
+        inbox.busy = false;
+        inbox.exited = true;
+        inbox.power_down_ack = inbox.power_down_req;
+        self.0.idle.notify_all();
+    }
 }
 
 struct Shared {
@@ -107,19 +123,23 @@ impl Display {
         };
         let scanout = Scanout::open(rate)?;
         let shared = Arc::new(Shared {
-            inbox: Mutex::new(Inbox { requests: Vec::new(), busy: false, power_down: false, powered_down: false, stop: false }),
+            inbox: Mutex::new(Inbox {
+                requests: Vec::new(),
+                busy: false,
+                power_down_req: 0,
+                power_down_ack: 0,
+                stop: false,
+                exited: false,
+            }),
             wake: Condvar::new(),
             idle: Condvar::new(),
         });
         let s = shared.clone();
         let thread = thread::Builder::new().name("epd-frames".into()).spawn(move || {
+            let _guard = ExitGuard(&s);
             if let Err(e) = frame_loop(&s, Engine::new(luts), scanout) {
                 eprintln!("epd: frame thread stopped: {e}");
             }
-            let mut inbox = s.lock();
-            inbox.busy = false;
-            inbox.powered_down = true;
-            s.idle.notify_all();
         })?;
         Ok(Display { shared, thread: Some(thread) })
     }
@@ -135,6 +155,9 @@ impl Display {
         }
         let req = Request { area: a, levels, waveform, full: refresh == Refresh::Full };
         let mut inbox = self.shared.lock();
+        if inbox.exited {
+            return;
+        }
         inbox.requests.push(req);
         inbox.busy = true;
         self.shared.wake.notify_one();
@@ -145,19 +168,21 @@ impl Display {
     /// image without power, and the next update powers it up again.
     pub fn power_down(&self) {
         let mut inbox = self.shared.lock();
-        inbox.power_down = true;
-        inbox.powered_down = false;
+        if inbox.exited {
+            return;
+        }
+        inbox.power_down_req += 1;
+        let gen = inbox.power_down_req;
         self.shared.wake.notify_one();
-        while !inbox.powered_down {
+        while !inbox.exited && inbox.power_down_ack < gen {
             inbox = self.shared.idle.wait(inbox).unwrap_or_else(|e| e.into_inner());
         }
-        inbox.power_down = false;
     }
 
     /// Wait until every update so far has been shown.
     pub fn wait_idle(&self) {
         let mut inbox = self.shared.lock();
-        while inbox.busy {
+        while !inbox.exited && inbox.busy {
             inbox = self.shared.idle.wait(inbox).unwrap_or_else(|e| e.into_inner());
         }
     }
@@ -204,6 +229,9 @@ fn frame_loop(shared: &Shared, mut engine: Engine, mut sc: Scanout) -> io::Resul
         }
         let Some(b) = ready else {
             let mut inbox = shared.lock();
+            if inbox.stop {
+                break;
+            }
             if !inbox.requests.is_empty() {
                 continue;
             }
@@ -214,12 +242,15 @@ fn frame_loop(shared: &Shared, mut engine: Engine, mut sc: Scanout) -> io::Resul
             if stop {
                 break;
             }
-            if inbox.power_down && !inbox.powered_down && !engine.has_pending() {
+            if inbox.power_down_ack < inbox.power_down_req && !engine.has_pending() {
+                let gen = inbox.power_down_req;
                 drop(inbox);
                 sc.power_off();
                 let mut inbox = shared.lock();
-                inbox.powered_down = true;
-                shared.idle.notify_all();
+                if inbox.requests.is_empty() {
+                    inbox.power_down_ack = gen;
+                    shared.idle.notify_all();
+                }
                 continue;
             }
             let wait = if engine.has_pending() {
@@ -324,14 +355,22 @@ impl Scanout {
         if let Err(e) = hw::bridge_sleep(true) {
             eprintln!("epd: bridge sleep: {e}");
         }
-        hw::pmic_on()?;
+        // Mark powered before enabling rails so Drop always attempts shutdown on unwind
+        self.powered = true;
+        if let Err(e) = hw::pmic_on() {
+            self.powered = false;
+            return Err(e);
+        }
         if let Err(e) = hw::bridge_sleep(false) {
-            eprintln!("epd: bridge wake: {e}");
+            self.power_off();
+            return Err(e);
         }
         sleep(Duration::from_millis(30));
         // Bridge in DBI mode for the whole update
-        self.gpio.set(true, false);
-        self.powered = true;
+        if let Err(e) = self.gpio.set(true, false) {
+            self.power_off();
+            return Err(e);
+        }
         self.stats = Stats::default();
         eprintln!("epd: power on in {} ms", t.elapsed().as_millis());
         Ok(())
@@ -341,8 +380,10 @@ impl Scanout {
         if !self.powered {
             return;
         }
-        self.gpio.set(false, false);
-        hw::pmic_off();
+        let _ = self.gpio.set(false, false);
+        if let Err(e) = hw::pmic_off() {
+            eprintln!("epd: pmic off failed: {e}");
+        }
         let _ = hw::bridge_sleep(true);
         self.powered = false;
         let s = &self.stats;
@@ -375,9 +416,13 @@ impl Scanout {
         while Instant::now() < self.next_te {
             std::hint::spin_loop();
         }
-        self.gpio.set(true, true);
+        self.gpio.set(true, true)?;
         let now = Instant::now();
-        self.next_te = (self.next_te + self.period).max(now + self.period);
+        self.next_te = if self.next_te + self.period > now {
+            self.next_te + self.period
+        } else {
+            now + self.period
+        };
         self.stats.frames += 1;
         self.stats.first.get_or_insert(now);
         self.stats.last = Some(now);
@@ -387,8 +432,8 @@ impl Scanout {
     /// Wait for the end of the transfer.
     fn finish_frame(&mut self) -> io::Result<()> {
         let r = self.card.wait_flip();
-        self.gpio.set(true, false);
-        r
+        let g = self.gpio.set(true, false);
+        r.and(g)
     }
 }
 
@@ -412,6 +457,8 @@ mod tests {
         assert_eq!(a, Area { r0: 1032, r1: 1062, c0: 20, c1: 60 });
         assert_eq!(Rect::new(-5, -5, 10, 10).to_area().unwrap(), Area { r0: 1067, r1: 1072, c0: 0, c1: 5 });
         assert_eq!(Rect::new(2000, 0, 10, 10).to_area(), None);
+        assert_eq!(Rect::new(i32::MAX - 5, 0, 100, 10).to_area(), None);
+        assert_eq!(Rect::new(0, 0, -10, 10).to_area(), None);
         assert_eq!(Rect::full().to_area().unwrap().size(), WIDTH * HEIGHT);
     }
 }

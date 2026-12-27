@@ -84,16 +84,25 @@ impl FrameGpio {
         let g = FrameGpio { fd: unsafe { OwnedFd::from_raw_fd(req.fd) } };
         // Stock's qcom,mdss-dsi-reset-sequence on GPIO 53: 1, 0, 1 with 10 ms steps
         for v in [true, false, true] {
-            g.set(false, v);
+            g.set(false, v)?;
             sleep(Duration::from_millis(10));
         }
         Ok(g)
     }
 
-    pub fn set(&self, output_en: bool, frame: bool) {
+    pub fn set(&self, output_en: bool, frame: bool) -> io::Result<()> {
         let mut v = LineValues { bits: output_en as u64 | (frame as u64) << 1, mask: 3 };
         // SAFETY: v matches the request number
-        unsafe { libc::ioctl(self.fd.as_raw_fd(), GPIO_V2_LINE_SET_VALUES as _, &mut v) };
+        if unsafe { libc::ioctl(self.fd.as_raw_fd(), GPIO_V2_LINE_SET_VALUES as _, &mut v) } != 0 {
+            return Err(io::Error::last_os_error());
+        }
+        Ok(())
+    }
+}
+
+impl Drop for FrameGpio {
+    fn drop(&mut self) {
+        let _ = self.set(false, false);
     }
 }
 
@@ -117,24 +126,25 @@ pub(crate) fn pmic_on() -> io::Result<()> {
         pmic_set("vcom", true)
     });
     if r.is_err() {
-        pmic_off();
+        let _ = pmic_off();
     }
     r
 }
 
-pub(crate) fn pmic_off() {
-    let _ = pmic_set("vcom", false);
-    let _ = pmic_set("vposneg", false);
+pub(crate) fn pmic_off() -> io::Result<()> {
+    let r_vcom = pmic_set("vcom", false);
+    let r_vposneg = pmic_set("vposneg", false);
     // STANDBY starts the power-down sequence; with the chip's default
     // DWNSEQ1 the last rail goes down 81 ms later
     sleep(Duration::from_millis(100));
-    let _ = pmic_set("v3p3", false);
+    let r_v3p3 = pmic_set("v3p3", false);
+    r_vcom.and(r_vposneg).and(r_v3p3)
 }
 
 /// Panel temperature from the TPS65185 in C (a read takes about 200 ms).
 pub fn panel_temperature() -> Option<i32> {
     for e in fs::read_dir("/sys/class/hwmon").ok()?.flatten() {
-        if fs::read_to_string(e.path().join("name")).ok()?.trim() == "tps65185" {
+        if fs::read_to_string(e.path().join("name")).is_ok_and(|s| s.trim() == "tps65185") {
             let t: i32 = fs::read_to_string(e.path().join("temp1_input")).ok()?.trim().parse().ok()?;
             return Some(t / 1000);
         }
@@ -166,7 +176,7 @@ unsafe impl Send for LineCounter {}
 
 impl LineCounter {
     pub fn open() -> io::Result<LineCounter> {
-        let f = OpenOptions::new().read(true).write(true).custom_flags(libc::O_SYNC).open("/dev/mem")?;
+        let f = OpenOptions::new().read(true).custom_flags(libc::O_SYNC).open("/dev/mem")?;
         // SAFETY: maps one page of MMIO read-only
         let p = unsafe { libc::mmap(std::ptr::null_mut(), 4096, libc::PROT_READ, libc::MAP_SHARED, f.as_raw_fd(), 0xc971000) };
         if p == libc::MAP_FAILED {

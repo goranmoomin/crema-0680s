@@ -125,6 +125,7 @@ struct FbCmd2 {
     handles: [u32; 4],
     pitches: [u32; 4],
     offsets: [u32; 4],
+    _pad: u32,
     modifier: [u64; 4],
 }
 
@@ -153,14 +154,20 @@ const PAGE_FLIP_EVENT: u32 = 1;
 const EVENT_FLIP_COMPLETE: u32 = 2;
 
 fn ioctl<T>(f: &File, req: u64, arg: &mut T) -> io::Result<()> {
+    let mut eagain = 0u32;
     loop {
         // SAFETY: arg is the struct the request number was built from
         if unsafe { libc::ioctl(f.as_raw_fd(), req as _, arg as *mut T) } == 0 {
             return Ok(());
         }
         let e = io::Error::last_os_error();
-        if !matches!(e.raw_os_error(), Some(libc::EINTR) | Some(libc::EAGAIN)) {
-            return Err(e);
+        match e.raw_os_error() {
+            Some(libc::EINTR) => continue,
+            Some(libc::EAGAIN) if eagain < 100 => {
+                eagain += 1;
+                std::thread::sleep(std::time::Duration::from_millis(1));
+            }
+            _ => return Err(e),
         }
     }
 }
@@ -236,12 +243,22 @@ impl Card {
                 ..Default::default()
             };
             ioctl(&file, GETCONNECTOR, &mut c)?;
+            modes.truncate(c.count_modes as usize);
+            encs.truncate(c.count_encoders as usize);
+            if modes.is_empty() || encs.is_empty() {
+                continue;
+            }
             let mut e = GetEncoder { encoder_id: encs[0], ..Default::default() };
             ioctl(&file, GETENCODER, &mut e)?;
             let crtc = if e.crtc_id != 0 {
                 e.crtc_id
             } else {
-                *crtcs.first().ok_or_else(|| io::Error::other("no CRTC"))?
+                crtcs
+                    .iter()
+                    .enumerate()
+                    .find(|&(idx, _)| idx < 32 && (e.possible_crtcs & (1u32 << idx)) != 0)
+                    .map(|(_, &id)| id)
+                    .ok_or_else(|| io::Error::other("no compatible CRTC"))?
             };
             return Ok(Card { file, crtc, connector: id, mode: modes[0] });
         }
@@ -269,7 +286,12 @@ impl Card {
         ioctl(&self.file, ADDFB2, &mut f)?;
         let mut m = MapDumb { handle: c.handle, ..Default::default() };
         ioctl(&self.file, MAP_DUMB, &mut m)?;
-        let size = c.size as usize;
+        let size = usize::try_from(c.size).map_err(|_| io::Error::other("dumb buffer size overflow"))?;
+        let pitch_bytes = c.pitch as usize;
+        let need_bytes = pitch_bytes.checked_mul(h).ok_or_else(|| io::Error::other("pitch overflow"))?;
+        if pitch_bytes % 2 != 0 || pitch_bytes < w * 2 || need_bytes > size || size > isize::MAX as usize {
+            return Err(io::Error::other("invalid dumb buffer geometry"));
+        }
         // SAFETY: maps the dumb buffer at the offset the kernel gave us
         let p = unsafe {
             libc::mmap(
@@ -284,11 +306,12 @@ impl Card {
         if p == libc::MAP_FAILED {
             return Err(io::Error::last_os_error());
         }
+        let map = NonNull::new(p.cast()).ok_or_else(|| io::Error::other("mmap returned null"))?;
         Ok(Buffer {
             fb: f.fb_id,
-            map: NonNull::new(p.cast()).unwrap(),
+            map,
             size,
-            pitch: c.pitch as usize / 2,
+            pitch: pitch_bytes / 2,
             lines: h,
         })
     }
@@ -314,21 +337,45 @@ impl Card {
         ioctl(&self.file, PAGE_FLIP, &mut p)
     }
 
-    /// Block until a flip complete event arrives. On this panel the event
-    /// comes at the end of the frame transfer.
+    /// Block until a flip complete event arrives (bounded by a 2 s timeout).
+    /// On this panel the event comes at the end of the frame transfer.
     pub fn wait_flip(&self) -> io::Result<()> {
         let mut buf = [0u8; 1024];
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(2);
         loop {
-            let n = (&self.file).read(&mut buf)?;
+            let rem = deadline.saturating_duration_since(std::time::Instant::now());
+            if rem.is_zero() {
+                return Err(io::Error::new(io::ErrorKind::TimedOut, "DRM flip event timed out"));
+            }
+            let mut pfd = libc::pollfd { fd: self.file.as_raw_fd(), events: libc::POLLIN, revents: 0 };
+            let timeout_ms = rem.as_millis().min(i32::MAX as u128) as libc::c_int;
+            // SAFETY: valid pollfd pointer for 1 descriptor
+            let pr = unsafe { libc::poll(&mut pfd, 1, timeout_ms) };
+            if pr < 0 {
+                let e = io::Error::last_os_error();
+                if e.kind() == io::ErrorKind::Interrupted {
+                    continue;
+                }
+                return Err(e);
+            }
+            if pr == 0 {
+                return Err(io::Error::new(io::ErrorKind::TimedOut, "DRM flip event timed out"));
+            }
+            let n = match (&self.file).read(&mut buf) {
+                Ok(0) => return Err(io::Error::new(io::ErrorKind::UnexpectedEof, "DRM fd EOF")),
+                Ok(n) => n,
+                Err(e) if e.kind() == io::ErrorKind::Interrupted => continue,
+                Err(e) => return Err(e),
+            };
             let mut o = 0;
             while o + 8 <= n {
                 let typ = u32::from_ne_bytes(buf[o..o + 4].try_into().unwrap());
                 let len = u32::from_ne_bytes(buf[o + 4..o + 8].try_into().unwrap()) as usize;
+                if len < 8 || o + len > n {
+                    return Err(io::Error::new(io::ErrorKind::InvalidData, "malformed DRM event"));
+                }
                 if typ == EVENT_FLIP_COMPLETE {
                     return Ok(());
-                }
-                if len < 8 {
-                    break;
                 }
                 o += len;
             }
