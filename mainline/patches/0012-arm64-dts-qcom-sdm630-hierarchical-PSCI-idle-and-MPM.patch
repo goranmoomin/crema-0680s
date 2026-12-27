@@ -1,5 +1,5 @@
-From: crema-0680s bring-up
-Subject: [PATCH] arm64: dts: qcom: sdm630: describe the PSCI OSI topology and the MPM
+From: Sungbin Jo <goranmoomin@daum.net>
+Subject: [PATCH] arm64: dts: qcom: sdm630: describe PSCI OSI topology and MPM
 
 The firmware runs PSCI in OS-initiated mode (the kernel's switch to
 platform-coordinated mode fails with -3), so the flat cluster idle
@@ -21,9 +21,11 @@ the TSENS up/low interrupt and the TLMM wake GPIOs through it. The MPM
 is a consumer of the system domain, so it hands the wake pins and the
 next timer to the RPM when the last CPU powers the system down (as in
 the series registering the MPM under the CPU cluster power domain).
+
+Signed-off-by: Sungbin Jo <goranmoomin@daum.net>
 ---
 diff --git a/arch/arm64/boot/dts/qcom/sdm630.dtsi b/arch/arm64/boot/dts/qcom/sdm630.dtsi
-index 9ea64cd2f..59a4a5674 100644
+index 9ea64cd2f..032260d7f 100644
 --- a/arch/arm64/boot/dts/qcom/sdm630.dtsi
 +++ b/arch/arm64/boot/dts/qcom/sdm630.dtsi
 @@ -63,11 +63,8 @@ cpu0: cpu@100 {
@@ -244,7 +246,7 @@ index 9ea64cd2f..59a4a5674 100644
 -				exit-latency-us = <1609>;
 -				min-residency-us = <9987>;
 -				local-timer-stop;
-+			system_sleep_0: system-sleep-0 {
++			system_sleep_0: domain-sleep-0 {
 +				compatible = "domain-idle-state";
 +				arm,psci-suspend-param = <0x42000343>;
 +				entry-latency-us = <2000>;

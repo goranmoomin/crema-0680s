@@ -1,12 +1,16 @@
-From: crema-0680s bring-up
-Subject: [PATCH] power: supply: qcom_smbx: cap the charge current at the battery maximum
+From: Sungbin Jo <goranmoomin@daum.net>
+Subject: [PATCH] power: supply: qcom_smbx: cap charge current at battery maximum
 
-The driver always programs 1.95 A into FAST_CHARGE_CURRENT_CFG, too much
-for the 1500 mAh Crema S battery (stock: 750 mA). Use the battery node's
-constant-charge-current-max-microamp when it is lower.
+The driver unconditionally writes 1.95 A into FAST_CHARGE_CURRENT_CFG,
+which exceeds the 750 mA limit of the 1500 mAh Crema S battery.
+
+Cap the programmed fast charge current at the monitored battery's
+constant-charge-current-max-microamp when positive.
+
+Signed-off-by: Sungbin Jo <goranmoomin@daum.net>
 ---
 diff --git a/drivers/power/supply/qcom_smbx.c b/drivers/power/supply/qcom_smbx.c
-index 78de88113..529f7cfc1 100644
+index 78de88113..aa607fc7b 100644
 --- a/drivers/power/supply/qcom_smbx.c
 +++ b/drivers/power/supply/qcom_smbx.c
 @@ -928,6 +928,7 @@ static int smb_probe(struct platform_device *pdev)
@@ -17,17 +21,18 @@ index 78de88113..529f7cfc1 100644
  	int rc, irq;
  
  	chip = devm_kzalloc(&pdev->dev, sizeof(*chip), GFP_KERNEL);
-@@ -985,6 +986,9 @@ static int smb_probe(struct platform_device *pdev)
+@@ -985,7 +986,9 @@ static int smb_probe(struct platform_device *pdev)
  	if (rc)
  		return dev_err_probe(chip->dev, rc,
  				     "Failed to get battery info\n");
-+	/* The battery may allow less than the default fast charge current */
-+	if (chip->batt_info->constant_charge_current_max_ua != -EINVAL)
+-	if (chip->batt_info->constant_charge_current_max_ua == -EINVAL)
++	if (chip->batt_info->constant_charge_current_max_ua > 0)
 +		fcc_ua = min(fcc_ua, chip->batt_info->constant_charge_current_max_ua);
- 	if (chip->batt_info->constant_charge_current_max_ua == -EINVAL)
++	else if (chip->batt_info->constant_charge_current_max_ua == -EINVAL)
  		chip->batt_info->constant_charge_current_max_ua = DCP_CURRENT_UA;
  
-@@ -1034,7 +1038,7 @@ static int smb_probe(struct platform_device *pdev)
+ 	rc = devm_delayed_work_autocancel(chip->dev, &chip->status_change_work,
+@@ -1034,7 +1037,7 @@ static int smb_probe(struct platform_device *pdev)
  	 * reporting.
  	 */
  	rc = regmap_write(chip->regmap, chip->base + FAST_CHARGE_CURRENT_CFG,

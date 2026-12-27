@@ -1,4 +1,4 @@
-From: crema-0680s bring-up
+From: Sungbin Jo <goranmoomin@daum.net>
 Subject: [PATCH] clk: qcom: mmcc-sdm660: use clk_rcg2_shared_ops for mdp_clk_src
 
 The DPU driver sets the MDP core clock rate at probe, before the clock
@@ -12,11 +12,11 @@ update times out:
   dev_pm_opp_set_rate+0x11c/0x2d0
   dpu_kms_init+0x80/0x170
 
-The mdp_clk_src clock should be parked to XO rather than turned off,
-as on the other MMCC and DISPCC drivers (see commit 8fd492e77ff7
-("clk: qcom: mmcc-msm8974: use clk_rcg2_shared_ops for mdp_clk_src
-clock")). The shared ops also cache a rate set while the clock is off.
+Use clk_rcg2_shared_ops so mdp_clk_src parks on XO when disabled and
+caches rate changes while off, matching other Qualcomm MMCC/DISPCC
+drivers.
 
+Signed-off-by: Sungbin Jo <goranmoomin@daum.net>
 ---
 diff --git a/drivers/clk/qcom/mmcc-sdm660.c b/drivers/clk/qcom/mmcc-sdm660.c
 index 200f986de..aeae08a81 100644

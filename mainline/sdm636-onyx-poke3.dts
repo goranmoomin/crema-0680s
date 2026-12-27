@@ -92,6 +92,12 @@
 		#size-cells = <2>;
 		ranges;
 
+		/* The stock bootloader draws the boot logo here */
+		splash_mem: memory@9d400000 {
+			reg = <0x0 0x9d400000 0x0 0x2300000>;
+			no-map;
+		};
+
 		/* Same layout as stock, so either kernel can read the other's logs */
 		ramoops@9f800000 {
 			compatible = "ramoops";
@@ -100,12 +106,6 @@
 			console-size = <0x20000>;
 			ftrace-size = <0x10000>;
 			pmsg-size = <0x10000>;
-		};
-
-		/* The stock bootloader draws the boot logo here */
-		splash_mem: memory@9d400000 {
-			reg = <0x0 0x9d400000 0x0 0x2300000>;
-			no-map;
 		};
 	};
 
@@ -266,10 +266,6 @@
 	};
 };
 
-&mdss {
-	status = "okay";
-};
-
 /*
  * WCN3990 Bluetooth; supplies and clock as stock's bt_wcn3990 node (it has
  * no VDDIO rail). Power cycles only work once ath10k has brought up the
@@ -290,7 +286,14 @@
 	};
 };
 
+&mdss {
+	status = "okay";
+};
+
 &mdss_dsi0 {
+	#address-cells = <1>;
+	#size-cells = <0>;
+
 	vdd-supply = <&vreg_l1b_0p925>;
 	vdda-supply = <&vreg_l6a_1p3>;
 
@@ -330,7 +333,6 @@
 
 &mdss_dsi0_phy {
 	vcca-supply = <&vreg_l1b_0p925>;
-
 
 	status = "okay";
 };
@@ -672,16 +674,6 @@
 	};
 };
 
-/* Supplies as stock's icnss node; the MAC address is in onyxconfig/mac_address */
-&wifi {
-	vdd-0.8-cx-mx-supply = <&vreg_l5a_0p848>;
-	vdd-1.8-xo-supply = <&vreg_l9a_1p8>;
-	vdd-1.3-rfa-supply = <&vreg_l6a_1p3>;
-	vdd-3.3-ch0-supply = <&vreg_l19a_3p3>;
-
-	status = "okay";
-};
-
 &sdhc_1 {
 	supports-cqe;
 
@@ -724,4 +716,14 @@
 	phys = <&qusb2phy0>;
 	phy-names = "usb2-phy";
 	dr_mode = "peripheral";
+};
+
+/* Supplies as stock's icnss node; the MAC address is in onyxconfig/mac_address */
+&wifi {
+	vdd-0.8-cx-mx-supply = <&vreg_l5a_0p848>;
+	vdd-1.8-xo-supply = <&vreg_l9a_1p8>;
+	vdd-1.3-rfa-supply = <&vreg_l6a_1p3>;
+	vdd-3.3-ch0-supply = <&vreg_l19a_3p3>;
+
+	status = "okay";
 };

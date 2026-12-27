@@ -1,15 +1,42 @@
-From: crema-0680s bring-up
-Subject: [PATCH] regulator: tps65185: wait for I2C to come up after WAKEUP
+From: Sungbin Jo <goranmoomin@daum.net>
+Subject: [PATCH] regulator: tps65185: wait after WAKEUP and roll back on PG timeout
 
-Probe raises WAKEUP and talks to the chip right away, but the chip only
-accepts I2C 1.8 ms after WAKEUP rises (datasheet figure 2). On the
-Crema S WAKEUP is low at boot, so the first register write fails. Wait
-4 ms, as the stock Onyx driver does.
+Probe raises WAKEUP and accesses the chip immediately, but the TPS65185
+requires 1.8 ms after WAKEUP before accepting I2C transfers (datasheet
+figure 2). Wait 4 ms when WAKEUP is controlled by GPIO.
+
+Also restore STANDBY in tps65185_vposneg_enable() if power-good times
+out, so a failed enable does not leave the ACTIVE bit set in hardware
+while the regulator framework considers the rail disabled.
+
+Signed-off-by: Sungbin Jo <goranmoomin@daum.net>
 ---
 diff --git a/drivers/regulator/tps65185.c b/drivers/regulator/tps65185.c
+index 786622d8d..b99d98bd2 100644
 --- a/drivers/regulator/tps65185.c
 +++ b/drivers/regulator/tps65185.c
-@@ -372,6 +372,10 @@ static int tps65185_probe(struct i2c_client *client)
+@@ -163,6 +163,8 @@ static irqreturn_t pgood_handler(int irq, void *dev_id)
+ 	return IRQ_HANDLED;
+ }
+ 
++static int tps65185_vposneg_disable(struct regulator_dev *rdev);
++
+ static int tps65185_vposneg_enable(struct regulator_dev *rdev)
+ {
+ 	struct tps65185_data *data = rdev_get_drvdata(rdev);
+@@ -183,8 +185,10 @@ static int tps65185_vposneg_enable(struct regulator_dev *rdev)
+ 	wait_for_completion_timeout(&data->pgood_completion,
+ 				    msecs_to_jiffies(PGOOD_TIMEOUT_MSECS));
+ 	dev_dbg(data->dev, "turned on");
+-	if (gpiod_get_value_cansleep(data->pgood_gpio) != 1)
++	if (gpiod_get_value_cansleep(data->pgood_gpio) != 1) {
++		tps65185_vposneg_disable(rdev);
+ 		return -ETIMEDOUT;
++	}
+ 
+ 	return 0;
+ }
+@@ -372,6 +376,10 @@ static int tps65185_probe(struct i2c_client *client)
  		return dev_err_probe(&client->dev, ret,
  				     "failed to get vin regulator\n");
  

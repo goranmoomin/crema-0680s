@@ -13,21 +13,28 @@ the timer in HW.
 
 Add MPM timer programming when CPU cluster enters power collapse.
 
+[Local fixes on top of v1: program the wakeup timer before ringing the
+RPM doorbell, handle KTIME_MAX/expired deltas, and use mul_u64_u32_div()
+with arch_timer_get_cntfrq() to avoid u64 overflow.]
+
 Signed-off-by: Sneh Mankad <sneh.mankad@oss.qualcomm.com>
+Signed-off-by: Sungbin Jo <goranmoomin@daum.net>
 ---
 diff --git a/drivers/irqchip/irq-qcom-mpm.c b/drivers/irqchip/irq-qcom-mpm.c
-index 763eddee9..f43c4a1c3 100644
+index 763edde..02923e1 100644
 --- a/drivers/irqchip/irq-qcom-mpm.c
 +++ b/drivers/irqchip/irq-qcom-mpm.c
-@@ -13,6 +13,7 @@
+@@ -13,7 +13,9 @@
  #include <linux/io.h>
  #include <linux/irqchip.h>
  #include <linux/irqdomain.h>
 +#include <linux/ktime.h>
  #include <linux/mailbox_client.h>
++#include <linux/math64.h>
  #include <linux/module.h>
  #include <linux/of.h>
-@@ -25,6 +26,8 @@
+ #include <linux/of_address.h>
+@@ -25,6 +27,8 @@
  #include <linux/soc/qcom/irq.h>
  #include <linux/spinlock.h>
  
@@ -36,21 +43,7 @@ index 763eddee9..f43c4a1c3 100644
  /*
   * This is the driver for Qualcomm MPM (MSM Power Manager) interrupt controller,
   * which is commonly found on Qualcomm SoCs built on the RPM architecture.
-@@ -77,6 +80,13 @@ enum qcom_mpm_reg {
- 	MPM_REG_STATUS,
- };
- 
-+#define USECS_TO_CYCLES(time_usecs)	xloops_to_cycles((time_usecs) * 0x10C7UL)
-+
-+static inline unsigned long xloops_to_cycles(u64 xloops)
-+{
-+	return (xloops * loops_per_jiffy * HZ) >> 32;
-+}
-+
- /* MPM pin map to GIC hwirq */
- struct mpm_gic_map {
- 	int pin;
-@@ -84,6 +94,7 @@ struct mpm_gic_map {
+@@ -84,6 +88,7 @@ struct mpm_gic_map {
  };
  
  struct qcom_mpm_priv {
@@ -58,30 +51,31 @@ index 763eddee9..f43c4a1c3 100644
  	void __iomem *base;
  	raw_spinlock_t lock;
  	struct mbox_client mbox_client;
-@@ -320,6 +331,36 @@ static irqreturn_t qcom_mpm_handler(int irq, void *dev_id)
+@@ -320,6 +325,37 @@ static irqreturn_t qcom_mpm_handler(int irq, void *dev_id)
  	return ret;
  }
  
 +static void mpm_write_next_wakeup(struct qcom_mpm_priv *priv)
 +{
-+	ktime_t now, wakeup = KTIME_MAX;
-+	u64 wakeup_us, wakeup_cycles = ~0;
++	ktime_t now, wakeup, delta;
++	u64 wakeup_us, wakeup_cycles = ~0ULL;
 +	u32 lo, hi;
 +
 +	/* Set highest time when system (timekeeping) is suspended */
 +	if (system_state == SYSTEM_SUSPEND)
 +		goto exit;
 +
-+	/* Find the relative wakeup in kernel time scale */
 +	wakeup = dev_pm_genpd_get_next_hrtimer(priv->dev);
++	if (wakeup == KTIME_MAX || wakeup >= KTIME_SEC_MAX)
++		goto exit;
 +
-+	/* Find the relative wakeup in kernel time scale */
 +	now = ktime_get();
-+	wakeup = ktime_sub(wakeup, now);
-+	wakeup_us = ktime_to_us(wakeup);
++	delta = ktime_sub(wakeup, now);
++	wakeup_us = ktime_compare(delta, 0) > 0 ? ktime_to_us(delta) : 0;
 +
-+	/* Convert the wakeup to arch timer scale */
-+	wakeup_cycles = USECS_TO_CYCLES(wakeup_us);
++	/* Convert the wakeup to arch timer scale without u64 overflow */
++	wakeup_cycles = mul_u64_u32_div(wakeup_us, arch_timer_get_cntfrq(),
++					USEC_PER_SEC);
 +	wakeup_cycles += arch_timer_read_counter();
 +
 +exit:
@@ -95,15 +89,16 @@ index 763eddee9..f43c4a1c3 100644
  static int handle_rpm_notification(struct qcom_mpm_priv *priv)
  {
  	int i, ret;
-@@ -332,6 +373,7 @@ static int handle_rpm_notification(struct qcom_mpm_priv *priv)
- 	if (ret < 0)
- 		return ret;
+@@ -327,6 +363,8 @@ static int handle_rpm_notification(struct qcom_mpm_priv *priv)
+ 	for (i = 0; i < priv->reg_stride; i++)
+ 		qcom_mpm_write(priv, MPM_REG_STATUS, i, 0);
  
 +	mpm_write_next_wakeup(priv);
- 	mbox_client_txdone(priv->mbox_chan, 0);
- 	return 0;
- }
-@@ -412,6 +454,8 @@ static int qcom_mpm_probe(struct platform_device *pdev, struct device_node *pare
++
+ 	/* Notify RPM to write vMPM into HW */
+ 	ret = mbox_send_message(priv->mbox_chan, NULL);
+ 	if (ret < 0)
+@@ -412,6 +450,8 @@ static int qcom_mpm_probe(struct platform_device *pdev, struct device_node *pare
  	if (!priv)
  		return -ENOMEM;
  

@@ -1,0 +1,26 @@
+From: Sungbin Jo <goranmoomin@daum.net>
+Subject: [PATCH] dt-bindings: backlight: lm3630a: document led-max-microamp
+
+Document the optional led-max-microamp property on LM3630A LED bank
+child nodes to cap full-scale LED current (5000 to 28250 uA in 750 uA
+steps, matching the chip's I_A/I_B current registers).
+
+Signed-off-by: Sungbin Jo <goranmoomin@daum.net>
+---
+diff --git a/Documentation/devicetree/bindings/leds/backlight/lm3630a-backlight.yaml b/Documentation/devicetree/bindings/leds/backlight/lm3630a-backlight.yaml
+index 3c9b4054e..d708d43e4 100644
+--- a/Documentation/devicetree/bindings/leds/backlight/lm3630a-backlight.yaml
++++ b/Documentation/devicetree/bindings/leds/backlight/lm3630a-backlight.yaml
+@@ -77,6 +77,12 @@ patternProperties:
+         minimum: 0
+         maximum: 255
+ 
++      led-max-microamp:
++        description: Full-scale LED current in microamperes (5 mA to 28.25 mA in 0.75 mA steps).
++        minimum: 5000
++        maximum: 28250
++        default: 28250
++
+       ti,linear-mapping-mode:
+         description: |
+           Enable linear mapping mode. If disabled, then it will use exponential

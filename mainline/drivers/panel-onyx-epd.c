@@ -19,13 +19,12 @@
 #include <linux/module.h>
 #include <linux/of.h>
 #include <linux/regulator/consumer.h>
+#include <linux/unaligned.h>
 
 #include <drm/drm_connector.h>
 #include <drm/drm_mipi_dsi.h>
 #include <drm/drm_modes.h>
 #include <drm/drm_panel.h>
-
-#include <video/mipi_display.h>
 
 #define TC358762_SYSPMCTRL	0x047c
 #define TC358762_IDREG		0x04a0
@@ -71,14 +70,6 @@ static const struct {
 	{ 0x0470, 0x68420000 },	/* SYSPLL3 */
 };
 
-/*
- * Stock sends set_pixel_format 0x05, but the bridge keeps its reset value
- * (register 0x0414 reads 0x77 on stock), and the frame layout depends on
- * that. -1 means do not send it.
- */
-static int pixel_format = -1;
-module_param(pixel_format, int, 0644);
-
 static inline struct onyx_epd *to_onyx_epd(struct drm_panel *panel)
 {
 	return container_of(panel, struct onyx_epd, panel);
@@ -87,8 +78,11 @@ static inline struct onyx_epd *to_onyx_epd(struct drm_panel *panel)
 /* 16-bit big-endian register address, 32-bit little-endian value */
 static int tc358762_write(struct onyx_epd *ctx, u16 reg, u32 val)
 {
-	u8 buf[6] = { reg >> 8, reg & 0xff, val, val >> 8, val >> 16, val >> 24 };
+	u8 buf[6];
 	int ret;
+
+	put_unaligned_be16(reg, buf);
+	put_unaligned_le32(val, buf + 2);
 
 	ret = i2c_master_send(ctx->bridge, buf, sizeof(buf));
 	if (ret < 0)
@@ -98,7 +92,7 @@ static int tc358762_write(struct onyx_epd *ctx, u16 reg, u32 val)
 
 static int tc358762_read(struct onyx_epd *ctx, u16 reg, u32 *val)
 {
-	u8 addr[2] = { reg >> 8, reg & 0xff };
+	u8 addr[2];
 	u8 data[4];
 	struct i2c_msg msgs[] = {
 		{ .addr = ctx->bridge->addr, .len = sizeof(addr), .buf = addr },
@@ -106,12 +100,14 @@ static int tc358762_read(struct onyx_epd *ctx, u16 reg, u32 *val)
 	};
 	int ret;
 
+	put_unaligned_be16(reg, addr);
+
 	ret = i2c_transfer(ctx->bridge->adapter, msgs, ARRAY_SIZE(msgs));
 	if (ret < 0)
 		return ret;
 	if (ret != ARRAY_SIZE(msgs))
 		return -EIO;
-	*val = data[0] | data[1] << 8 | data[2] << 16 | data[3] << 24;
+	*val = get_unaligned_le32(data);
 	return 0;
 }
 
@@ -161,7 +157,6 @@ static void onyx_epd_power_off(struct onyx_epd *ctx)
 static int onyx_epd_prepare(struct drm_panel *panel)
 {
 	struct onyx_epd *ctx = to_onyx_epd(panel);
-	struct mipi_dsi_multi_context dsi_ctx = { .dsi = ctx->dsi };
 	struct device *dev = &ctx->dsi->dev;
 	u32 id;
 	int i, ret;
@@ -191,19 +186,7 @@ static int onyx_epd_prepare(struct drm_panel *panel)
 			goto err;
 	}
 
-	if (pixel_format >= 0) {
-		u8 cmd[2] = { MIPI_DCS_SET_PIXEL_FORMAT, pixel_format };
-
-		ctx->dsi->mode_flags |= MIPI_DSI_MODE_LPM;
-		mipi_dsi_dcs_write_buffer_multi(&dsi_ctx, cmd, sizeof(cmd));
-		mipi_dsi_msleep(&dsi_ctx, 9);
-		ctx->dsi->mode_flags &= ~MIPI_DSI_MODE_LPM;
-		ret = dsi_ctx.accum_err;
-		if (ret)
-			goto err;
-	}
-
-	dev_info(dev, "TC358762 initialized\n");
+	dev_dbg(dev, "TC358762 initialized\n");
 	return 0;
 
 err:
@@ -271,6 +254,10 @@ static int onyx_epd_get_modes(struct drm_panel *panel,
 
 	/* 8 bpc keeps the pingpong dither off, which would corrupt the control bits */
 	connector->display_info.bpc = 8;
+	connector->display_info.width_mm = 91;
+	connector->display_info.height_mm = 122;
+	/* Raw EPD drive-code frames, not a regular framebuffer display */
+	connector->display_info.non_desktop = true;
 
 	return 1;
 }
@@ -282,6 +269,11 @@ static const struct drm_panel_funcs onyx_epd_funcs = {
 	.unprepare = onyx_epd_unprepare,
 	.get_modes = onyx_epd_get_modes,
 };
+
+static void onyx_epd_put_bridge(void *data)
+{
+	put_device(data);
+}
 
 static int onyx_epd_probe(struct mipi_dsi_device *dsi)
 {
@@ -301,7 +293,11 @@ static int onyx_epd_probe(struct mipi_dsi_device *dsi)
 	ctx->bridge = of_find_i2c_device_by_node(np);
 	of_node_put(np);
 	if (!ctx->bridge)
-		return -EPROBE_DEFER;
+		return dev_err_probe(dev, -EPROBE_DEFER, "waiting for TC358762 bridge\n");
+
+	ret = devm_add_action_or_reset(dev, onyx_epd_put_bridge, &ctx->bridge->dev);
+	if (ret)
+		return ret;
 
 	ctx->vdd1v8 = devm_regulator_get(dev, "vdd1v8");
 	if (IS_ERR(ctx->vdd1v8))
@@ -351,7 +347,6 @@ static void onyx_epd_remove(struct mipi_dsi_device *dsi)
 
 	mipi_dsi_detach(dsi);
 	drm_panel_remove(&ctx->panel);
-	put_device(&ctx->bridge->dev);
 }
 
 static const struct of_device_id onyx_epd_of_match[] = {

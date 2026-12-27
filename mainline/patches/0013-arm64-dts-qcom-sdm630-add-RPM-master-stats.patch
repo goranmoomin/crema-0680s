@@ -1,17 +1,19 @@
-From: crema-0680s bring-up
-Subject: [PATCH] arm64: dts: qcom: sdm630: add the RPM master stats
+From: Sungbin Jo <goranmoomin@daum.net>
+Subject: [PATCH] arm64: dts: qcom: sdm630: add RPM master stats
 
 The RPM keeps per-master sleep statistics in its message RAM, one block
 of 0x1000 bytes per master from offset 0x150 (APSS, MPSS, ADSP, CDSP,
 TZ, as in the downstream qcom,rpm-master-stats node). They show which
 master keeps the SoC out of XO shutdown and vdd-min.
+
+Signed-off-by: Sungbin Jo <goranmoomin@daum.net>
 ---
 diff --git a/arch/arm64/boot/dts/qcom/sdm630.dtsi b/arch/arm64/boot/dts/qcom/sdm630.dtsi
-index 59a4a5674..dbf77247e 100644
+index 032260d..637f2bf 100644
 --- a/arch/arm64/boot/dts/qcom/sdm630.dtsi
 +++ b/arch/arm64/boot/dts/qcom/sdm630.dtsi
-@@ -289,6 +289,20 @@ pmu {
- 		interrupts = <GIC_PPI 6 IRQ_TYPE_LEVEL_HIGH>;
+@@ -580,6 +580,20 @@
+ 		};
  	};
  
 +	rpm-master-stats {
@@ -28,10 +30,10 @@ index 59a4a5674..dbf77247e 100644
 +				    "TZ";
 +	};
 +
- 	psci {
- 		compatible = "arm,psci-1.0";
- 		method = "smc";
-@@ -605,9 +619,29 @@ rpm_msg_ram: sram@778000 {
+ 	soc: soc@0 {
+ 		#address-cells = <1>;
+ 		#size-cells = <1>;
+@@ -605,9 +619,29 @@
  			#size-cells = <1>;
  			ranges = <0 0x00778000 0x7000>;
  
