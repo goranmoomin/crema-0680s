@@ -83,8 +83,9 @@ impl App {
         self.c.border(FIELD, RULE, BLACK);
         let inner = Rect::new(FIELD.x + 16, FIELD.y, FIELD.w - 32, FIELD.h);
         let w = self.f.draw_in(&mut self.c, inner, Align::Left, Weight::Medium, TITLE, &text, BLACK);
-        // Cursor
-        self.c.fill(Rect::new(inner.x + w + 2, FIELD.y + 18, 3, FIELD.h - 36), BLACK);
+        // Cursor, clamped inside the input box
+        let cx = (inner.x + w + 2).min(inner.x + inner.w - 3);
+        self.c.fill(Rect::new(cx, FIELD.y + 18, 3, FIELD.h - 36), BLACK);
     }
 
     fn draw_message(&mut self) {
@@ -156,7 +157,11 @@ impl App {
                     self.quick(KEYS);
                 }
             }
-            Key::Space => k.text.push(' '),
+            Key::Space => {
+                if k.text.len() < 63 {
+                    k.text.push(' ');
+                }
+            }
             Key::Back => {
                 k.text.pop();
             }

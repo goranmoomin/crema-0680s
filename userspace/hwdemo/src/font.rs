@@ -104,7 +104,7 @@ impl Fonts {
     }
 
     /// Height of capital letters in pixels.
-    pub fn cap(&self, w: Weight, px: u32) -> i32 {
+    fn cap(&self, w: Weight, px: u32) -> i32 {
         let face = &self.faces[w as usize];
         (face.cap * px as f32 / face.upem).round() as i32
     }
@@ -113,30 +113,24 @@ impl Fonts {
         self.shape(w, px, s).1.round() as i32
     }
 
-    /// Draw `s` in gray `v` starting at `x` on baseline `y`, clipped to
-    /// `clip`. Returns the width.
-    pub fn draw(&mut self, c: &mut Canvas, (x, y): (i32, i32), w: Weight, px: u32, s: &str, v: u8, clip: Rect) -> i32 {
-        let (glyphs, width) = self.shape(w, px, s);
-        for (id, gx) in glyphs {
-            let pos = x as f32 + gx;
-            let ix = pos.floor();
-            let quarter = ((pos - ix) * 4.0) as u8;
-            let b = self.bitmap(w, id, px, quarter);
-            c.blend(ix as i32 + b.left, y + b.top, b.w, &b.alpha, v, clip);
-        }
-        width.round() as i32
-    }
-
     /// Draw `s` in `r`, aligned horizontally as `align` and with its
     /// capitals centered vertically. Returns the width.
     pub fn draw_in(&mut self, c: &mut Canvas, r: Rect, align: Align, w: Weight, px: u32, s: &str, v: u8) -> i32 {
-        let width = self.width(w, px, s);
+        let (glyphs, width_f) = self.shape(w, px, s);
+        let width = width_f.round() as i32;
         let x = match align {
             Align::Left => r.x,
             Align::Center => r.x + (r.w - width) / 2,
             Align::Right => r.x + r.w - width,
         };
         let baseline = r.y + (r.h + self.cap(w, px)) / 2;
-        self.draw(c, (x, baseline), w, px, s, v, r)
+        for (id, gx) in glyphs {
+            let pos = x as f32 + gx;
+            let ix = pos.floor();
+            let quarter = ((pos - ix) * 4.0) as u8;
+            let b = self.bitmap(w, id, px, quarter);
+            c.blend(ix as i32 + b.left, baseline + b.top, b.w, &b.alpha, v, r);
+        }
+        width
     }
 }

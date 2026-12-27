@@ -32,7 +32,16 @@ pub fn find_device(name: &str) -> io::Result<PathBuf> {
 fn events(mut f: File, mut each: impl FnMut(u16, u16, i32) -> bool + Send + 'static) {
     thread::spawn(move || {
         let mut buf = [0u8; 24 * 16];
-        while let Ok(n) = f.read(&mut buf) {
+        loop {
+            let n = match f.read(&mut buf) {
+                Ok(0) => return,
+                Ok(n) => n,
+                Err(e) if e.kind() == io::ErrorKind::Interrupted => continue,
+                Err(e) => {
+                    eprintln!("hwdemo: key read: {e}");
+                    return;
+                }
+            };
             for ev in buf[..n].chunks_exact(24) {
                 let typ = u16::from_ne_bytes([ev[16], ev[17]]);
                 let code = u16::from_ne_bytes([ev[18], ev[19]]);

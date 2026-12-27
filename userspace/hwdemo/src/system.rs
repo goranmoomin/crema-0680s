@@ -36,8 +36,8 @@ pub enum WifiEvent {
     Scanned(Result<Vec<sys::Network>, String>),
     Connected(Result<String, String>),
     Disconnected,
-    CheckProgress(String),
-    Checked(Result<sys::NetInfo, String>),
+    CheckProgress(u64, String),
+    Checked(u64, Result<sys::NetInfo, String>),
 }
 
 pub enum BtEvent {
@@ -55,6 +55,7 @@ pub struct Page {
     networks: Result<Vec<sys::Network>, String>,
     scanned: bool,
     check_busy: bool,
+    check_gen: u64,
     /// Progress of the internet check, shown instead of its result.
     check_note: Option<String>,
     check: Option<Result<sys::NetInfo, String>>,
@@ -62,8 +63,8 @@ pub struct Page {
     bt_note: Option<String>,
     bt_busy: bool,
     devices: Option<Result<Vec<(i32, String)>, String>>,
-    /// The slider being dragged.
-    drag: Option<usize>,
+    /// The slider being dragged: (finger id, bank).
+    drag: Option<(usize, usize)>,
 }
 
 impl Page {
@@ -77,6 +78,7 @@ impl Page {
             networks: Ok(Vec::new()),
             scanned: false,
             check_busy: false,
+            check_gen: 0,
             check_note: None,
             check: None,
             bt_state: sys::bt_state(),
@@ -458,6 +460,9 @@ impl App {
                 match r {
                     Ok(_) => {
                         self.system.wifi_note = None;
+                        self.system.check_gen += 1;
+                        self.system.check_busy = false;
+                        self.system.check_note = None;
                         self.system.check = None;
                         if self.keyboard.take().is_some() {
                             self.draw_screen();
@@ -479,9 +484,15 @@ impl App {
                 p.wifi_busy = false;
                 p.wifi_note = None;
                 p.wifi = sys::wifi_status();
+                p.check_gen += 1;
+                p.check_busy = false;
+                p.check_note = None;
                 p.check = None;
             }
-            WifiEvent::CheckProgress(m) => {
+            WifiEvent::CheckProgress(gen, m) => {
+                if gen != self.system.check_gen {
+                    return;
+                }
                 self.system.check_note = Some(m);
                 if self.on_system() {
                     self.draw_check();
@@ -489,16 +500,20 @@ impl App {
                 }
                 return;
             }
-            WifiEvent::Checked(r) => {
+            WifiEvent::Checked(gen, r) => {
+                if gen != self.system.check_gen {
+                    return;
+                }
                 let p = &mut self.system;
                 p.check_busy = false;
                 p.check_note = None;
                 if let Ok(info) = &r {
                     self.utc_offset = info.utc_offset;
-                    // The clock may have jumped from 1970
-                    self.clock = crate::clock(self.utc_offset);
-                    self.draw_clock();
-                    self.text(crate::CLOCK);
+                    if info.clock_set {
+                        self.clock = crate::clock(self.utc_offset);
+                        self.draw_clock();
+                        self.text(crate::CLOCK);
+                    }
                 }
                 self.system.check = Some(r);
             }
@@ -512,16 +527,18 @@ impl App {
         if p.check_busy || p.wifi.ssid.is_none() {
             return;
         }
+        p.check_gen += 1;
+        let gen = p.check_gen;
         p.check_busy = true;
         p.check_note = Some("Starting".into());
         self.update_wifi();
         let tx = self.tx.clone();
         thread::spawn(move || {
             let mut progress = |m: &str| {
-                let _ = tx.send(Event::Wifi(WifiEvent::CheckProgress(m.to_string())));
+                let _ = tx.send(Event::Wifi(WifiEvent::CheckProgress(gen, m.to_string())));
             };
             let r = sys::internet_check(&mut progress);
-            let _ = tx.send(Event::Wifi(WifiEvent::Checked(r)));
+            let _ = tx.send(Event::Wifi(WifiEvent::Checked(gen, r)));
         });
     }
 
@@ -578,11 +595,15 @@ impl App {
         self.mono(slider_rect(bank));
     }
 
-    pub fn system_touch(&mut self, phase: Phase, p: (i32, i32)) {
+    pub fn system_cancel_drag(&mut self) {
+        self.system.drag = None;
+    }
+
+    pub fn system_touch(&mut self, id: usize, phase: Phase, p: (i32, i32)) {
         match phase {
             Phase::Down => {
                 if let Some(bank) = (0..2).find(|&b| contains(slider_rect(b), p)) {
-                    self.system.drag = Some(bank);
+                    self.system.drag = Some((id, bank));
                     self.set_slider(bank, p.0);
                 } else if contains(header_button(WIFI_Y), p) {
                     self.start_wifi_scan();
@@ -597,14 +618,19 @@ impl App {
                 }
             }
             Phase::Move => {
-                if let Some(bank) = self.system.drag {
-                    self.set_slider(bank, p.0);
+                if let Some((drag_id, bank)) = self.system.drag {
+                    if drag_id == id {
+                        self.set_slider(bank, p.0);
+                    }
                 }
             }
             Phase::Up => {
-                if let Some(bank) = self.system.drag.take() {
-                    self.draw_slider_value(bank);
-                    self.text(value_rect(bank));
+                if let Some((drag_id, bank)) = self.system.drag {
+                    if drag_id == id {
+                        self.system.drag = None;
+                        self.draw_slider_value(bank);
+                        self.text(value_rect(bank));
+                    }
                 }
             }
         }

@@ -256,9 +256,15 @@ impl App {
     /// Draw the sleep screen, power the panel down and suspend. Returns
     /// after waking, with the page redrawn.
     fn sleep(&mut self) {
+        if self.system_busy() {
+            eprintln!("hwdemo: deferring sleep while radio operation is in progress");
+            return;
+        }
+        let wakeup_count = std::fs::read_to_string("/sys/power/wakeup_count").ok();
         if self.tab == Tab::Sketch {
             self.save_sketch();
         }
+        self.system_cancel_drag();
         let lights = [sys::light(0), sys::light(1)];
         for bank in 0..2 {
             sys::set_light(bank, 0);
@@ -267,14 +273,19 @@ impl App {
         self.flash(Rect::full());
         // The image stays on the panel without power
         self.display.power_down();
-        eprintln!("hwdemo: sleeping");
-        let t = SystemTime::now();
-        let r = std::fs::write("/sys/power/state", "mem");
-        let slept = SystemTime::now().duration_since(t).unwrap_or_default();
-        let irq = std::fs::read_to_string("/sys/power/pm_wakeup_irq").unwrap_or_default();
-        match r {
-            Ok(()) => eprintln!("hwdemo: woke after {} s, wakeup IRQ {}", slept.as_secs(), irq.trim()),
-            Err(e) => eprintln!("hwdemo: suspend failed: {e}"),
+        let aborted = wakeup_count.as_deref().is_some_and(|wc| std::fs::write("/sys/power/wakeup_count", wc.trim()).is_err());
+        if aborted {
+            eprintln!("hwdemo: wake event arrived during sleep prep, aborting suspend");
+        } else {
+            eprintln!("hwdemo: sleeping");
+            let t = SystemTime::now();
+            let r = std::fs::write("/sys/power/state", "mem");
+            let slept = SystemTime::now().duration_since(t).unwrap_or_default();
+            let irq = std::fs::read_to_string("/sys/power/pm_wakeup_irq").unwrap_or_default();
+            match r {
+                Ok(()) => eprintln!("hwdemo: woke after {} s, wakeup IRQ {}", slept.as_secs(), irq.trim()),
+                Err(e) => eprintln!("hwdemo: suspend failed: {e}"),
+            }
         }
         for (bank, v) in lights.into_iter().enumerate() {
             sys::set_light(bank, v);
@@ -291,7 +302,7 @@ impl App {
         let mut y = 160;
         if let Some(img) = self.gallery.image() {
             let r = gallery::image_rect();
-            self.c.put(Rect::new(r.x, y, r.w, r.h), &img.to_vec());
+            self.c.put(Rect::new(r.x, y, r.w, r.h), img);
             y += r.h + 64;
         } else {
             y += 400;
@@ -321,6 +332,7 @@ impl App {
             Event::Touch(id, phase, p) => {
                 if phase == Phase::Down && p.1 >= TABS_Y {
                     if let Some(i) = (0..4).find(|&i| ui::contains(tab_rect(i), p)) {
+                        self.system_cancel_drag();
                         self.switch(TABS[i].0);
                     }
                     return;
@@ -330,7 +342,7 @@ impl App {
                     Tab::Gallery => self.gallery_touch(phase, p),
                     Tab::Life => self.life_touch(phase, p),
                     Tab::System if self.keyboard.is_some() => self.keyboard_touch(phase, p),
-                    Tab::System => self.system_touch(phase, p),
+                    Tab::System => self.system_touch(id, phase, p),
                 }
             }
             Event::Battery(b) => {
@@ -378,8 +390,13 @@ impl App {
 /// HH:MM of the system clock, `utc_offset` seconds from UTC. The RTC is
 /// not set on this device; the internet check sets the clock and offset.
 fn clock(utc_offset: i64) -> String {
-    let s = SystemTime::now().duration_since(UNIX_EPOCH).map_or(0, |d| d.as_secs() as i64) + utc_offset;
-    format!("{:02}:{:02}", s / 3600 % 24, s / 60 % 60)
+    let base = SystemTime::now().duration_since(UNIX_EPOCH).map_or(0, |d| d.as_secs() as i64);
+    format_hhmm(base, utc_offset)
+}
+
+fn format_hhmm(unix_secs: i64, utc_offset: i64) -> String {
+    let day = unix_secs.saturating_add(utc_offset).rem_euclid(86_400);
+    format!("{:02}:{:02}", day / 3600, (day % 3600) / 60)
 }
 
 /// Battery and radio state every 5 s.
@@ -529,4 +546,17 @@ fn main() -> ExitCode {
     }
     eprintln!("hwdemo: finishing updates and powering the panel down");
     ExitCode::SUCCESS
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn clock_handles_negative_offsets() {
+        assert_eq!(format_hhmm(0, 0), "00:00");
+        assert_eq!(format_hhmm(0, -18_000), "19:00");
+        assert_eq!(format_hhmm(3600, -7200), "23:00");
+        assert_eq!(format_hhmm(0, 32_400), "09:00");
+    }
 }
