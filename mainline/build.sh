@@ -36,14 +36,15 @@ else
 fi
 
 T=$(mktemp -d)
+trap 'rm -rf "$T"' EXIT
 mkdir -p "$T/bin"
 cp /bin/busybox "$T/bin/"
 # Extra dynamically linked tools, with their libraries
 for b in gpioset gpioget gpioinfo i2ctransfer i2cdump evtest rmtfs tqftpserv qrtr-lookup qrtr-cfg wpa_supplicant wpa_cli iw btmgmt; do
-	p=$(command -v $b)
+	p=$(command -v "$b") || { echo "build.sh: missing tool $b" >&2; exit 1; }
 	cp "$p" "$T/bin/"
 	for l in $(ldd "$p" | grep -oE '/[^ ]+'); do
-		mkdir -p "$T$(dirname $l)"
+		mkdir -p "$T$(dirname "$l")"
 		cp -L "$l" "$T$l"
 	done
 done
@@ -67,28 +68,28 @@ mkdir -p "$T/lib/firmware/qca"
 cp "$R"/work/firmware/bt/image/crbtfw*.tlv "$R"/work/firmware/bt/image/crnv*.bin "$T/lib/firmware/qca/"
 cp "$R/mainline/initramfs/init" "$T/init"
 cp "$R/mainline/initramfs/tcdump" "$R/mainline/initramfs/wifi-up" "$R/mainline/initramfs/udhcpc-script" "$T/bin/"
-chmod 755 "$T/bin/wifi-up" "$T/bin/udhcpc-script"
+chmod 755 "$T/bin/tcdump" "$T/bin/wifi-up" "$T/bin/udhcpc-script"
 for t in diagsink rpmsgdrain; do
-	gcc -O2 -Wall -static -o "$T/bin/$t" "$R/mainline/tools/$t.c"
+	gcc -O2 -Wall -Wextra -static -o "$T/bin/$t" "$R/mainline/tools/$t.c"
 done
 cp /lib/firmware/regulatory.db /lib/firmware/regulatory.db.p7s "$T/lib/firmware/"
-gcc -O2 -Wall -o "$O/epdtest" "$R/mainline/tools/epdtest.c" $(pkg-config --cflags --libs libdrm)
+# shellcheck disable=SC2046
+gcc -O2 -Wall -Wextra -o "$O/epdtest" "$R/mainline/tools/epdtest.c" $(pkg-config --cflags --libs libdrm)
 cp "$O/epdtest" "$T/bin/"
 for l in $(ldd "$O/epdtest" | grep -oE '/[^ ]+'); do
-	mkdir -p "$T$(dirname $l)"
+	mkdir -p "$T$(dirname "$l")"
 	cp -L "$l" "$T$l"
 done
 mkdir -p "$T/lut"
 cp "$O"/luts/*.lut "$T/lut/"
 # E-ink library and hardware demo (Rust, static), and the panel's waveform
 # file from the stock system image (not redistributable)
-(cd "$R/userspace" && CARGO_TARGET_DIR=$HOME/crema-target $HOME/.cargo/bin/cargo build -q --release --target aarch64-unknown-linux-musl)
+(cd "$R/userspace" && CARGO_TARGET_DIR="$HOME/crema-target" "$HOME/.cargo/bin/cargo" build -q --release --target aarch64-unknown-linux-musl)
 cp "$HOME/crema-target/aarch64-unknown-linux-musl/release/hwdemo" "$O/"
 cp "$O/hwdemo" "$T/bin/"
 cp "$R/work/fs/system/waveform/eink_waveform.wbf" "$T/lib/firmware/"
 chmod 755 "$T/init"
 (cd "$T" && find . | cpio -o -H newc --quiet | gzip -9) > "$O/initramfs.cpio.gz"
-rm -rf "$T"
 
 cat arch/arm64/boot/Image.gz arch/arm64/boot/dts/qcom/sdm636-onyx-poke3.dtb > "$O/Image.gz-dtb"
 python3 "$R/tools/mkbootimg/mkbootimg.py" --header_version 0 \

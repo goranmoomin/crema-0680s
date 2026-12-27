@@ -15,18 +15,33 @@
 int main(int argc, char **argv)
 {
 	FILE *f = argc > 1 ? fopen(argv[1], "r") : NULL;
-	int fd = open("/dev/mem", O_RDWR | O_SYNC);
-	unsigned long long addr, len;
+	int fd = open("/dev/mem", O_RDONLY | O_SYNC);
+	long long saddr, slen;
 	char name[64];
 
 	if (!f || fd < 0) {
 		fprintf(stderr, "usage: regdump <ranges>\n");
+		if (f)
+			fclose(f);
+		if (fd >= 0)
+			close(fd);
 		return 1;
 	}
-	while (fscanf(f, "%lli %lli %63s", &addr, &len, name) == 3) {
-		unsigned long long page = addr & ~0xfffULL, i;
-		size_t maplen = (addr - page + len + 0xfff) & ~0xfffULL;
-		volatile uint32_t *m = mmap(NULL, maplen, PROT_READ, MAP_SHARED, fd, page);
+	while (fscanf(f, "%lli %lli %63s", &saddr, &slen, name) == 3) {
+		unsigned long long addr, len, page, i;
+		size_t maplen;
+		volatile uint32_t *m;
+
+		if (saddr < 0 || slen <= 0 || (saddr & 3)) {
+			fprintf(stderr, "%s: invalid range %#llx %#llx\n", name,
+				(unsigned long long)saddr, (unsigned long long)slen);
+			continue;
+		}
+		addr = (unsigned long long)saddr;
+		len = (unsigned long long)slen;
+		page = addr & ~0xfffULL;
+		maplen = (addr - page + len + 0xfff) & ~0xfffULL;
+		m = mmap(NULL, maplen, PROT_READ, MAP_SHARED, fd, (off_t)page);
 
 		printf("== %s %#llx %#llx\n", name, addr, len);
 		if (m == MAP_FAILED) {
@@ -41,5 +56,7 @@ int main(int argc, char **argv)
 		printf("\n");
 		munmap((void *)m, maplen);
 	}
+	fclose(f);
+	close(fd);
 	return 0;
 }

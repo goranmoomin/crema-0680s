@@ -7,6 +7,7 @@
  * usage: diagsink [-v]
  */
 
+#include <errno.h>
 #include <linux/qrtr.h>
 #include <poll.h>
 #include <stdio.h>
@@ -26,8 +27,13 @@ static int publish(unsigned int instance)
 	socklen_t sl = sizeof(sq);
 	int fd = socket(AF_QIPCRTR, SOCK_DGRAM, 0);
 
-	if (fd < 0 || getsockname(fd, (void *)&sq, &sl)) {
+	if (fd < 0) {
 		perror("qrtr socket");
+		return -1;
+	}
+	if (getsockname(fd, (void *)&sq, &sl)) {
+		perror("qrtr getsockname");
+		close(fd);
 		return -1;
 	}
 	pkt.cmd = QRTR_TYPE_NEW_SERVER;
@@ -38,6 +44,7 @@ static int publish(unsigned int instance)
 	sq.sq_port = QRTR_PORT_CTRL;
 	if (sendto(fd, &pkt, sizeof(pkt), 0, (void *)&sq, sizeof(sq)) < 0) {
 		perror("publish");
+		close(fd);
 		return -1;
 	}
 	return fd;
@@ -58,23 +65,43 @@ int main(int argc, char **argv)
 			return 1;
 	}
 	for (;;) {
-		if (poll(pfd, N, -1) < 0)
+		if (poll(pfd, N, -1) < 0) {
+			if (errno == EINTR)
+				continue;
+			perror("poll");
 			return 1;
+		}
 		for (i = 0; i < N; i++) {
 			struct sockaddr_qrtr from;
 			socklen_t sl = sizeof(from);
 			ssize_t r;
 
+			if (pfd[i].revents & (POLLERR | POLLHUP | POLLNVAL)) {
+				close(pfd[i].fd);
+				pfd[i].fd = publish(instances[i]);
+				if (pfd[i].fd < 0)
+					return 1;
+				continue;
+			}
 			if (!(pfd[i].revents & POLLIN))
 				continue;
 			r = recvfrom(pfd[i].fd, buf, sizeof(buf), 0, (void *)&from, &sl);
-			if (r <= 0)
+			if (r < 0) {
+				if (errno == ENETRESET) {
+					close(pfd[i].fd);
+					pfd[i].fd = publish(instances[i]);
+					if (pfd[i].fd < 0)
+						return 1;
+				}
+				continue;
+			}
+			if (r == 0)
 				continue;
 			if (verbose || !bytes[i])
 				printf("instance %u: %zd bytes from %u:%u\n", instances[i], r,
 				       from.sq_node, from.sq_port);
 			fflush(stdout);
-			bytes[i] += r;
+			bytes[i] += (unsigned long)r;
 		}
 	}
 }

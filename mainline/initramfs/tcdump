@@ -3,7 +3,7 @@
 bus=${1:-2}
 r=256
 while [ $r -lt 1280 ]; do
-	v=$(i2ctransfer -f -y $bus w2@0x0b $((r >> 8)) $((r & 255)) r4 2>/dev/null)
+	v=$(i2ctransfer -f -y "$bus" w2@0x0b $((r >> 8)) $((r & 255)) r4 2>/dev/null)
 	[ -n "$v" ] && printf '%04x %s\n' $r "$v"
 	r=$((r + 4))
 done

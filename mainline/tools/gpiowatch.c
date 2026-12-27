@@ -4,6 +4,7 @@
  * usage: gpiowatch <line> <ms>
  */
 
+#include <errno.h>
 #include <fcntl.h>
 #include <poll.h>
 #include <stdio.h>
@@ -40,17 +41,27 @@ int main(int argc, char **argv)
 		fprintf(stderr, "usage: gpiowatch <line> <ms>\n");
 		return 1;
 	}
-	req.offsets[0] = atoi(argv[1]);
+	req.offsets[0] = (unsigned int)strtoul(argv[1], NULL, 10);
 	chip = open("/dev/gpiochip0", O_RDWR);
 	if (chip < 0 || ioctl(chip, GPIO_V2_GET_LINE_IOCTL, &req)) {
 		perror("line request");
+		if (chip >= 0)
+			close(chip);
 		return 1;
 	}
+	close(chip);
 	end = now_ms() + atoi(argv[2]);
 	while (now_ms() < end) {
 		struct pollfd p = { .fd = req.fd, .events = POLLIN };
+		int pr = poll(&p, 1, 50);
 
-		if (poll(&p, 1, 50) <= 0)
+		if (pr < 0) {
+			if (errno == EINTR)
+				continue;
+			perror("poll");
+			break;
+		}
+		if (pr == 0)
 			continue;
 		if (read(req.fd, &ev, sizeof(ev)) != sizeof(ev))
 			break;
@@ -62,7 +73,8 @@ int main(int argc, char **argv)
 			first = ev.timestamp_ns;
 		last = ev.timestamp_ns;
 	}
+	close(req.fd);
 	printf("gpio %s: %u rising, %u falling over %.1f ms of events\n", argv[1], rising,
-	       falling, (last - first) / 1e6);
+	       falling, (double)(last - first) / 1e6);
 	return 0;
 }

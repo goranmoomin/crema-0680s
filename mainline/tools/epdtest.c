@@ -24,6 +24,8 @@
 
 #include <errno.h>
 #include <fcntl.h>
+#include <poll.h>
+#include <signal.h>
 #include <stdint.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -276,6 +278,8 @@ static int frame_gpio_open(void)
 
 	if (chip < 0 || ioctl(chip, GPIO_V2_GET_LINE_IOCTL, &req)) {
 		perror("frame gpio");
+		if (chip >= 0)
+			close(chip);
 		return -1;
 	}
 	frame_fd = req.fd;
@@ -370,9 +374,82 @@ fail:
 	return -1;
 }
 
+static volatile sig_atomic_t interrupted;
+
+static void on_signal(int sig)
+{
+	(void)sig;
+	interrupted = 1;
+}
+
 static void flip_handler(int fd, unsigned int seq, unsigned int sec, unsigned int usec, void *data)
 {
+	(void)fd;
+	(void)seq;
+	(void)sec;
+	(void)usec;
 	*(int *)data = 1;
+}
+
+static uint8_t *load_lut(const char *path, unsigned int *nframes)
+{
+	FILE *f = fopen(path, "rb");
+	long len;
+	uint8_t *buf;
+
+	if (!f) {
+		perror(path);
+		return NULL;
+	}
+	if (fseek(f, 0, SEEK_END) != 0) {
+		perror(path);
+		fclose(f);
+		return NULL;
+	}
+	len = ftell(f);
+	if (len <= 0 || (len % 256) != 0) {
+		fprintf(stderr, "%s: invalid LUT size %ld\n", path, len);
+		fclose(f);
+		return NULL;
+	}
+	rewind(f);
+	buf = malloc((size_t)len);
+	if (!buf || fread(buf, 1, (size_t)len, f) != (size_t)len) {
+		fprintf(stderr, "%s: read failed\n", path);
+		free(buf);
+		fclose(f);
+		return NULL;
+	}
+	fclose(f);
+	*nframes = (unsigned int)(len / 256);
+	return buf;
+}
+
+static int wait_flip(int fd, drmEventContext *ev, int *done)
+{
+	while (!*done) {
+		struct pollfd p = { .fd = fd, .events = POLLIN };
+		int pr = poll(&p, 1, 2000);
+
+		if (pr < 0) {
+			if (errno == EINTR) {
+				if (interrupted)
+					return -1;
+				continue;
+			}
+			perror("poll");
+			return -1;
+		}
+		if (pr == 0) {
+			fprintf(stderr, "epdtest: flip event timed out\n");
+			return -1;
+		}
+		if (drmHandleEvent(fd, ev) < 0) {
+			perror("drmHandleEvent");
+			return -1;
+		}
+	}
+	return 0;
 }
 
 /*
@@ -424,8 +501,13 @@ int main(int argc, char **argv)
 	no53 = getenv("EPD_NO53") != NULL;
 	if (getenv("EPD_TE_US"))
 		te_us = atoi(getenv("EPD_TE_US"));
-	if (getenv("EPD_HZ"))
+	if (getenv("EPD_HZ")) {
 		frame_hz = atof(getenv("EPD_HZ"));
+		if (!(frame_hz > 0.0)) {
+			fprintf(stderr, "invalid EPD_HZ\n");
+			return 1;
+		}
+	}
 	if (getenv("EPD_COLS"))
 		sscanf(getenv("EPD_COLS"), "%u:%u", &col_first, &col_end);
 	if (getenv("EPD_ROWS"))
@@ -438,32 +520,21 @@ int main(int argc, char **argv)
 	}
 
 	if (argc == 3 && !strcmp(argv[1], "idle")) {
-		nframes = atoi(argv[2]);
+		nframes = (unsigned int)atoi(argv[2]);
 	} else if (argc == 5 && !strcmp(argv[1], "lut")) {
-		FILE *f = fopen(argv[2], "rb");
-		long len;
-
-		if (!f) {
-			perror(argv[2]);
+		lut = load_lut(argv[2], &nframes);
+		if (!lut)
 			return 1;
-		}
-		fseek(f, 0, SEEK_END);
-		len = ftell(f);
-		rewind(f);
-		lut = malloc(len);
-		if (fread(lut, 1, len, f) != (size_t)len)
-			return 1;
-		fclose(f);
-		nframes = len / 256;
-		newg = atoi(argv[3]) & 15;
-		oldg = atoi(argv[4]) & 15;
+		newg = (unsigned int)atoi(argv[3]) & 15;
+		oldg = (unsigned int)atoi(argv[4]) & 15;
 	} else if (argc == 5 && !strcmp(argv[1], "image")) {
 		static uint8_t px[YRES * XRES], old[YRES * XRES];
-		FILE *f = fopen(argv[2], "rb"), *l = fopen(argv[3], "rb"), *o;
-		long len;
+		FILE *f = fopen(argv[2], "rb"), *o;
 
-		if (!f || !l || fread(px, 1, sizeof(px), f) != sizeof(px)) {
-			fprintf(stderr, "cannot read %s or %s\n", argv[2], argv[3]);
+		if (!f || fread(px, 1, sizeof(px), f) != sizeof(px)) {
+			fprintf(stderr, "cannot read %s\n", argv[2]);
+			if (f)
+				fclose(f);
 			return 1;
 		}
 		fclose(f);
@@ -472,21 +543,28 @@ int main(int argc, char **argv)
 		if (o) {
 			if (fread(old, 1, sizeof(old), o) != sizeof(old)) {
 				fprintf(stderr, "cannot read %s\n", argv[4]);
+				fclose(o);
 				return 1;
 			}
 			fclose(o);
 		} else {
-			memset(old, atoi(argv[4]), sizeof(old));
+			char *endp = NULL;
+			long v = strtol(argv[4], &endp, 0);
+
+			if (!endp || *endp != '\0' || v < 0 || v > 15) {
+				fprintf(stderr, "cannot open %s and not a 0..15 level\n", argv[4]);
+				return 1;
+			}
+			memset(old, (int)v, sizeof(old));
 		}
-		fseek(l, 0, SEEK_END);
-		len = ftell(l);
-		rewind(l);
-		lut = malloc(len);
-		if (fread(lut, 1, len, l) != (size_t)len)
+		lut = load_lut(argv[3], &nframes);
+		if (!lut)
 			return 1;
-		fclose(l);
-		nframes = len / 256;
 		img_idx = malloc(sizeof(px));
+		if (!img_idx) {
+			perror("malloc");
+			return 1;
+		}
 		for (i = 0; i < sizeof(px); i++)
 			img_idx[i] = (px[i] & 15) << 4 | (old[i] & 15);
 	} else {
@@ -507,13 +585,25 @@ int main(int argc, char **argv)
 		drmModeFreeConnector(conn);
 		conn = NULL;
 	}
-	if (!conn) {
-		fprintf(stderr, "no connected connector\n");
+	if (!conn || conn->count_encoders < 1 || res->count_crtcs < 1) {
+		fprintf(stderr, "no connected connector/crtc\n");
 		return 1;
 	}
 	mode = &conn->modes[0];
 	enc = drmModeGetEncoder(fd, conn->encoders[0]);
-	crtc = enc && enc->crtc_id ? enc->crtc_id : res->crtcs[0];
+	crtc = enc && enc->crtc_id ? enc->crtc_id : 0;
+	if (!crtc) {
+		for (i = 0; i < (unsigned int)res->count_crtcs; i++) {
+			if (!enc || (enc->possible_crtcs & (1u << i))) {
+				crtc = res->crtcs[i];
+				break;
+			}
+		}
+	}
+	if (!crtc) {
+		fprintf(stderr, "no compatible crtc\n");
+		return 1;
+	}
 	printf("mode %s %dx%d@%d, crtc %u\n", mode->name, mode->hdisplay, mode->vdisplay,
 	       mode->vrefresh, crtc);
 
@@ -551,6 +641,14 @@ int main(int argc, char **argv)
 	if (getenv("EPD_PAUSE"))
 		msleep(atoi(getenv("EPD_PAUSE")));
 
+	{
+		struct sigaction sa = { .sa_handler = on_signal };
+
+		sigaction(SIGINT, &sa, NULL);
+		sigaction(SIGTERM, &sa, NULL);
+		sigaction(SIGHUP, &sa, NULL);
+	}
+
 	if (use_pmic) {
 		int nosleep = getenv("EPD_NOSLEEP") != NULL;
 
@@ -564,9 +662,11 @@ int main(int argc, char **argv)
 	}
 
 	{
-		int mem = open("/dev/mem", O_RDWR | O_SYNC);
+		int mem = open("/dev/mem", O_RDONLY | O_SYNC);
 		void *m = mem < 0 ? MAP_FAILED : mmap(NULL, 4096, PROT_READ, MAP_SHARED, mem, 0xc971000);
 
+		if (mem >= 0)
+			close(mem);
 		if (m != MAP_FAILED)
 			pp_regs = m;
 		else
@@ -580,7 +680,7 @@ int main(int argc, char **argv)
 	if (nframes)
 		prepare_frame(&bufs[1], tmpl, lut, 0, newg, oldg);
 	t0 = tprev = now();
-	for (i = 0; i < nframes; i++) {
+	for (i = 0; i < nframes && !interrupted; i++) {
 		struct buf *b = &bufs[(i + 1) & 1];
 		int done = 0;
 		double t;
@@ -606,8 +706,8 @@ int main(int argc, char **argv)
 			if (tp > tprepmax)
 				tprepmax = tp;
 		}
-		while (!noflip && !done)
-			drmHandleEvent(fd, &ev);
+		if (!noflip && wait_flip(fd, &ev, &done) < 0)
+			break;
 		if (trace && i < 12) {
 			uint32_t l0 = pp_line();
 
@@ -623,17 +723,20 @@ int main(int argc, char **argv)
 		tprev = t;
 	}
 	printf("%u frames in %.3f s (%.1f Hz), longest frame %.1f ms\n", i, tprev - t0,
-	       i / (tprev - t0), tmax * 1000);
+	       (i > 0 && tprev > t0) ? i / (tprev - t0) : 0.0, tmax * 1000);
 	if (i > 1)
 		printf("prepare_frame: mean %.2f ms, max %.2f ms\n", tprep * 1000 / (i - 1), tprepmax * 1000);
 
 	/* One more idle frame so the source drivers end on no drive */
 	upload(&bufs[i & 1], tmpl);
-	drmModeSetCrtc(fd, crtc, bufs[i & 1].fb, 0, 0, &conn->connector_id, 1, mode);
+	frame_gpio(1, 0);
+	if (drmModeSetCrtc(fd, crtc, bufs[i & 1].fb, 0, 0, &conn->connector_id, 1, mode))
+		perror("idle setcrtc");
+	frame_gpio(0, 0);
 
 	if (use_pmic) {
 		pmic_off();
 		bridge_sleep(1);
 	}
-	return 0;
+	return interrupted ? 1 : 0;
 }

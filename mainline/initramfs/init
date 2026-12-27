@@ -25,7 +25,7 @@ for m in qcom-spmi-rradc qcom_smbx pmi8998_fg leds-qcom-lpg; do
 	modprobe $m || log "modprobe $m failed"
 done
 
-for i in $(seq 1 30); do
+for _ in $(seq 1 30); do
 	udc=$(ls /sys/class/udc 2>/dev/null | head -n1)
 	[ -n "$udc" ] && break
 	sleep 1
@@ -53,14 +53,17 @@ echo "$udc" > $g/UDC
 log "gadget bound"
 
 ifconfig usb0 172.16.42.1 netmask 255.255.255.0 up
-echo "start 172.16.42.2" > /tmp/udhcpd.conf
-echo "end 172.16.42.2" >> /tmp/udhcpd.conf
-echo "interface usb0" >> /tmp/udhcpd.conf
-echo "option subnet 255.255.255.0" >> /tmp/udhcpd.conf
+{
+	echo "start 172.16.42.2"
+	echo "end 172.16.42.2"
+	echo "interface usb0"
+	echo "option subnet 255.255.255.0"
+	echo "lease_file /tmp/udhcpd.leases"
+} > /tmp/udhcpd.conf
 touch /tmp/udhcpd.leases
-echo "lease_file /tmp/udhcpd.leases" >> /tmp/udhcpd.conf
 udhcpd /tmp/udhcpd.conf
-telnetd -l /bin/sh
+# Bind telnetd strictly to the USB NCM interface so Wi-Fi never exposes a root shell
+telnetd -b 172.16.42.1 -l /bin/sh
 log "network up"
 
 # Without a host connection there is no way in, so reboot to stock after 5
@@ -70,7 +73,7 @@ log "network up"
 	n=0
 	while [ $n -lt 300 ]; do
 		sleep 10
-		if [ "$(cat /sys/class/udc/$udc/state 2>/dev/null)" = configured ]; then
+		if [ "$(cat "/sys/class/udc/$udc/state" 2>/dev/null)" = configured ]; then
 			n=0
 		else
 			n=$((n + 10))
