@@ -5,12 +5,14 @@ tools=$(cd "$(dirname "$0")" && pwd)
 exec "$tools/.venv/bin/python" - "$*" <<'PY'
 import glob, os, sys, time
 import serial
-port = glob.glob('/dev/cu.usbmodemCREMA*')[0]
-s = serial.Serial(port, 115200, timeout=0.2)
+ports = glob.glob('/dev/cu.usbmodemCREMA*')
+if not ports:
+    sys.exit('pokesh: no /dev/cu.usbmodemCREMA* device found')
+s = serial.Serial(ports[0], 115200, timeout=0.2)
 s.write(b"stty -echo 2>/dev/null\n")
 time.sleep(0.5)
 s.read(65536)
-s.write((sys.argv[1] + "; echo __END__\n").encode())
+s.write((sys.argv[1] + "\necho __END__\n").encode())
 out = b''
 deadline = time.time() + float(os.environ.get('POKESH_WAIT', '3'))
 while b'__END__\r\n' not in out and b'__END__\n' not in out and time.time() < deadline:

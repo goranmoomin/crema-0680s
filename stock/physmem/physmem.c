@@ -34,11 +34,16 @@ asm(".section .plt, \"aw\", %nobits\n.space 1\n.previous");
 
 static void **mdss_res;
 
-static void mdss_clk(u64 addr, int on)
+static bool overlaps_mdss(u64 addr, size_t len)
+{
+	return len > 0 && addr < MDSS_END && len > (MDSS_START > addr ? MDSS_START - addr : 0);
+}
+
+static void mdss_clk(u64 addr, size_t len, int on)
 {
 	void (*fn)(int);
 
-	if (addr < MDSS_START || addr >= MDSS_END)
+	if (!overlaps_mdss(addr, len))
 		return;
 	fn = *(void (**)(int))((char *)*mdss_res + 0x788);
 	if (fn)
@@ -48,7 +53,7 @@ static void mdss_clk(u64 addr, int on)
 static void *map(u64 addr, size_t len, bool *ram)
 {
 	*ram = addr & PHYSMEM_RAM;
-	if (!*ram && !mdss_res && addr >= MDSS_START && addr < MDSS_END)
+	if (!*ram && !mdss_res && overlaps_mdss(addr, len))
 		return NULL;
 	addr &= ~PHYSMEM_RAM;
 	if (*ram)
@@ -72,7 +77,7 @@ static ssize_t physmem_read(struct file *f, char __user *ubuf, size_t count, lof
 	size_t i;
 	ssize_t ret;
 
-	if (count > PHYSMEM_MAX || (count & 3) || (*ppos & 3))
+	if (*ppos < 0 || count > PHYSMEM_MAX || (count & 3) || (*ppos & 3))
 		return -EINVAL;
 	kbuf = kmalloc(count, GFP_KERNEL);
 	if (!kbuf)
@@ -95,10 +100,10 @@ static ssize_t physmem_read(struct file *f, char __user *ubuf, size_t count, lof
 	if (ram) {
 		memcpy(kbuf, p, count);
 	} else {
-		mdss_clk(*ppos, 1);
+		mdss_clk(*ppos, count, 1);
 		for (i = 0; i < count; i += 4)
 			((u32 *)kbuf)[i / 4] = readl((void __iomem *)p + i);
-		mdss_clk(*ppos, 0);
+		mdss_clk(*ppos, count, 0);
 	}
 	unmap(p, ram);
 	ret = simple_read_from_buffer(ubuf, count, &pos, kbuf, count);
@@ -116,7 +121,7 @@ static ssize_t physmem_write(struct file *f, const char __user *ubuf, size_t cou
 	size_t i;
 	ssize_t ret;
 
-	if (count > PHYSMEM_MAX || (count & 3) || (*ppos & 3))
+	if (*ppos < 0 || (*ppos & PHYSMEM_KVA) || count > PHYSMEM_MAX || (count & 3) || (*ppos & 3))
 		return -EINVAL;
 	kbuf = kmalloc(count, GFP_KERNEL);
 	if (!kbuf)
@@ -134,10 +139,10 @@ static ssize_t physmem_write(struct file *f, const char __user *ubuf, size_t cou
 	if (ram) {
 		memcpy(p, kbuf, count);
 	} else {
-		mdss_clk(*ppos, 1);
+		mdss_clk(*ppos, count, 1);
 		for (i = 0; i < count; i += 4)
 			writel(((u32 *)kbuf)[i / 4], (void __iomem *)p + i);
-		mdss_clk(*ppos, 0);
+		mdss_clk(*ppos, count, 0);
 	}
 	unmap(p, ram);
 	*ppos += count;

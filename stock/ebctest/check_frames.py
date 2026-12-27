@@ -19,8 +19,11 @@ rect = tuple(int(v) for v in sys.argv[6:10])
 d = open(wbf, "rb").read()
 h, temps, modes, table = parse(d)
 vals, ok = decode_frames(d, table[int(mode)][temp_index(temps, h["trc"] + 1, int(temp))], h["eb"], h["sb"])
-nframes = len(vals) // 1024
-luts = [np.array(lut4(vals, 32, f), np.uint8) for f in range(nframes)]
+if not ok:
+    sys.exit("wbf checksum mismatch")
+g = h["gray_num"]
+nframes = len(vals) // (g * g)
+luts = [np.array(lut4(vals, g, f), np.uint8) for f in range(nframes)]
 # partial LUT: new == old forced to 0 (onyx_get_waveform_allframes_4bit)
 part = [l.copy() for l in luts]
 for p in part:

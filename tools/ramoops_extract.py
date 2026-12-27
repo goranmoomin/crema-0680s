@@ -11,11 +11,17 @@ with open(sys.argv[1], "rb") as f:
     for name, off, size in zones:
         f.seek(BASE + off)
         z = f.read(size)
+        if len(z) < 12:
+            print(f"== {name}: truncated ({len(z)} bytes)")
+            continue
         sig, start, used = struct.unpack_from("<III", z)
         if sig != 0x43474244:
             print(f"== {name}: no signature ({sig:#x})")
             continue
         data = z[12:]
+        if used > len(data) or start > len(data):
+            print(f"== {name}: invalid bounds (start {start}, used {used}, cap {len(data)})")
+            continue
         # circular buffer: oldest data starts at 'start' once it has wrapped
         text = data[start:used] + data[:start] if used == len(data) else data[:used]
         print(f"== {name}: start {start} size {used}")

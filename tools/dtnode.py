@@ -9,7 +9,7 @@ stack = []
 phandles = {}
 for line in lines:
     s = line.strip()
-    m = re.match(r'([\w,@.+-]+|/) \{', s)
+    m = re.match(r'(?:[\w]+:\s+)?([\w,@.+-]+|/) \{', s)
     if m:
         stack.append(m[1])
         continue
@@ -36,7 +36,7 @@ stack = []
 depth_printing = None
 for line in lines:
     s = line.strip()
-    m = re.match(r'([\w,@.+-]+|/) \{', s)
+    m = re.match(r'(?:[\w]+:\s+)?([\w,@.+-]+|/) \{', s)
     if m:
         stack.append(m[1])
         path = '/'.join(stack[1:])

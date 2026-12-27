@@ -16,6 +16,8 @@ t = temp_index(temps, h["trc"] + 1, temp)
 vals, ok = decode_frames(d, table[mode][t], h["eb"], h["sb"])
 if not ok:
     sys.exit("checksum error")
+if len(vals) == 0 or len(vals) % (g * g) != 0:
+    sys.exit("invalid decoded waveform length %d" % len(vals))
 frames = len(vals) // (g * g)
 with open(out, "wb") as f:
     for i in range(frames):

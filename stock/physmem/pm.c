@@ -36,19 +36,30 @@ int main(int argc, char **argv)
 		addr = (addr & ((1ULL << 39) - 1)) | KVA;
 	}
 	if (!strcmp(argv[1], "r")) {
-		unsigned int n = argc > 3 ? strtoul(argv[3], NULL, 0) : 1, i;
-		uint32_t *b = malloc(n * 4);
+		size_t n = argc > 3 ? strtoul(argv[3], NULL, 0) : 1, i;
+		uint32_t *b;
 
-		if (pread(fd, b, n * 4, addr) != (ssize_t)(n * 4)) {
+		if (n == 0 || n > CHUNK / 4) {
+			fprintf(stderr, "invalid word count %zu\n", n);
+			return 1;
+		}
+		b = malloc(n * 4);
+		if (!b) {
+			perror("malloc");
+			return 1;
+		}
+		if (pread(fd, b, n * 4, (off_t)addr) != (ssize_t)(n * 4)) {
 			perror("read");
+			free(b);
 			return 1;
 		}
 		for (i = 0; i < n; i++) {
 			if (i % 4 == 0)
-				printf("%s0x%08llx:", i ? "\n" : "", (unsigned long long)(addr & ~KVA) + i * 4);
+				printf("%s0x%08llx:", i ? "\n" : "", (unsigned long long)(addr & ~KVA) + (unsigned long long)i * 4);
 			printf(" %08x", b[i]);
 		}
 		printf("\n");
+		free(b);
 		return 0;
 	}
 	if (!strcmp(argv[1], "w") && argc > 3) {
@@ -64,15 +75,21 @@ int main(int argc, char **argv)
 		uint64_t len = strtoull(argv[3], NULL, 0), off;
 		char *b = malloc(CHUNK);
 
+		if (!b) {
+			perror("malloc");
+			return 1;
+		}
 		for (off = 0; off < len; off += CHUNK) {
 			size_t n = len - off < CHUNK ? len - off : CHUNK;
 
-			if (pread(fd, b, n, (addr + off) | RAM) != (ssize_t)n) {
+			if (pread(fd, b, n, (off_t)((addr + off) | RAM)) != (ssize_t)n) {
 				perror("read");
+				free(b);
 				return 1;
 			}
 			fwrite(b, 1, n, stdout);
 		}
+		free(b);
 		return 0;
 	}
 	if (!strcmp(argv[1], "watch") && argc > 3) {
@@ -112,13 +129,27 @@ int main(int argc, char **argv)
 		uint64_t off = 0;
 		size_t n;
 
-		while (f && (n = fread(b, 1, CHUNK, f)) > 0) {
-			if (pwrite(fd, b, n, (addr + off) | RAM) != (ssize_t)n) {
+		if (!f) {
+			perror(argv[3]);
+			free(b);
+			return 1;
+		}
+		if (!b) {
+			perror("malloc");
+			fclose(f);
+			return 1;
+		}
+		while ((n = fread(b, 1, CHUNK, f)) > 0) {
+			if (pwrite(fd, b, n, (off_t)((addr + off) | RAM)) != (ssize_t)n) {
 				perror("write");
+				fclose(f);
+				free(b);
 				return 1;
 			}
 			off += n;
 		}
+		fclose(f);
+		free(b);
 		return 0;
 	}
 	fprintf(stderr, "bad command\n");

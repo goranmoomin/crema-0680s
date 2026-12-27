@@ -1,6 +1,14 @@
 #!/bin/sh
 # Take a photo of the reader with a Mac camera.
 # usage: cam <out.jpg>   (CAM_DEV: avfoundation video device index, default 0 = built-in camera)
-ffmpeg -hide_banner -loglevel error -f avfoundation -framerate 30 -i "${CAM_DEV:-0}" \
-	-pix_fmt nv12 -vf "select=gte(n\,15),scale=960:-1" -frames:v 1 -y "$1" 2>&1 | grep -vE 'pixel format|0rgb|bgr0|uyvy|yuyv|nv12'
-exit 0
+if [ -z "$1" ]; then
+	echo "usage: cam <out.jpg>" >&2
+	exit 1
+fi
+err=$(ffmpeg -hide_banner -loglevel error -f avfoundation -framerate 30 -i "${CAM_DEV:-0}" \
+	-pix_fmt nv12 -vf "select=gte(n\,15),scale=960:-1" -frames:v 1 -y "$1" 2>&1)
+rc=$?
+if [ -n "$err" ]; then
+	printf '%s\n' "$err" | grep -vE 'pixel format|0rgb|bgr0|uyvy|yuyv|nv12' >&2 || true
+fi
+exit "$rc"

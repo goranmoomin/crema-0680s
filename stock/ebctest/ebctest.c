@@ -116,8 +116,10 @@ static int cmd(int argc, char **argv)
 		}
 	} else if (!strcmp(c, "rect") && argc >= 8) {
 		int t = num(argv[1]), l = num(argv[2]), w = num(argv[3]), h = num(argv[4]);
-		for (int y = t; y < t + h; y++)
-			for (int x = l; x < l + w; x++) {
+		int y0 = t < 0 ? 0 : t, y1 = t + h > H ? H : t + h;
+		int x0 = l < 0 ? 0 : l, x1 = l + w > W ? W : l + w;
+		for (int y = y0; y < y1; y++)
+			for (int x = x0; x < x1; x++) {
 				uint8_t *p = ext + 4 * (y * W + x);
 				p[0] = num(argv[5]);
 				p[1] = num(argv[6]);
@@ -163,6 +165,8 @@ static int cmd(int argc, char **argv)
 			FILE *f = fopen(argv[1], "rb");
 			if (!f || fread(tab, 1, 256, f) != 256) {
 				perror(argv[1]);
+				if (f)
+					fclose(f);
 				return -1;
 			}
 			fclose(f);
@@ -198,9 +202,14 @@ static int cmd(int argc, char **argv)
 		else if (type != 0 && type != 5)
 			sz /= 4;
 		uint8_t *buf = malloc(W * H * 4);
+		if (!buf) {
+			perror("malloc");
+			return -1;
+		}
 		for (int i = 0; i < n; i++) {
 			uint32_t nm[4] = { type, 0, 0, 0 };
-			xioctl(0x711b, nm, "CAPTURE_ALL_NAME");
+			if (xioctl(0x711b, nm, "CAPTURE_ALL_NAME") < 0)
+				break;
 			memset(buf, 0, 4);
 			*(uint32_t *)buf = type;
 			if (xioctl(0x711c, buf, "CAPTURE_ALL_BUFFER") < 0)
@@ -208,6 +217,10 @@ static int cmd(int argc, char **argv)
 			char path[256];
 			snprintf(path, sizeof(path), "%s-%d-%u.bin", argv[3], i, nm[1]);
 			FILE *f = fopen(path, "wb");
+			if (!f) {
+				perror(path);
+				break;
+			}
 			fwrite(buf, 1, sz, f);
 			fclose(f);
 			printf("%s time %llu\n", path, (unsigned long long)nm[2] | (unsigned long long)nm[3] << 32);
@@ -249,6 +262,10 @@ static int cmd(int argc, char **argv)
 			char path[256];
 			snprintf(path, sizeof(path), "%s-%d-%u.bin", argv[2], i, name);
 			FILE *f = fopen(path, "wb");
+			if (!f) {
+				perror(path);
+				break;
+			}
 			fwrite(u, 1, len, f);
 			fclose(f);
 		}
